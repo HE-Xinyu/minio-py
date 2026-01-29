@@ -19,11 +19,7 @@ Request/response of PutObjectLockConfiguration and GetObjectLockConfiguration
 APIs.
 """
 
-from __future__ import absolute_import, annotations
-
-from dataclasses import dataclass
-from typing import Optional, Type, TypeVar, cast
-from xml.etree import ElementTree as ET
+from __future__ import absolute_import
 
 from .commonconfig import COMPLIANCE, ENABLED, GOVERNANCE
 from .xml import Element, SubElement, find, findtext
@@ -31,64 +27,58 @@ from .xml import Element, SubElement, find, findtext
 DAYS = "Days"
 YEARS = "Years"
 
-A = TypeVar("A", bound="ObjectLockConfig")
 
-
-@dataclass(frozen=True)
 class ObjectLockConfig:
     """Object lock configuration."""
 
-    mode: Optional[str]
-    duration: Optional[int]
-    duration_unit: Optional[str]
-
-    def __post_init__(self):
-        if (self.mode is not None) ^ (self.duration is not None):
-            if self.mode is None:
+    def __init__(self, mode, duration, duration_unit):
+        if (mode is not None) ^ (duration is not None):
+            if mode is None:
                 raise ValueError("mode must be provided")
             raise ValueError("duration must be provided")
-        if self.mode is not None and self.mode not in [GOVERNANCE, COMPLIANCE]:
+        if mode is not None and mode not in [GOVERNANCE, COMPLIANCE]:
             raise ValueError(f"mode must be {GOVERNANCE} or {COMPLIANCE}")
-        if (
-                self.duration is not None and
-                self.duration_unit not in [DAYS, YEARS]
-        ):
+        if duration_unit:
+            duration_unit = duration_unit.title()
+        if duration is not None and duration_unit not in [DAYS, YEARS]:
             raise ValueError(f"duration unit must be {DAYS} or {YEARS}")
-        if self.duration_unit:
-            object.__setattr__(
-                self, "duration_unit", self.duration_unit.title(),
-            )
+        self._mode = mode
+        self._duration = duration
+        self._duration_unit = duration_unit
+
+    @property
+    def mode(self):
+        """Get mode."""
+        return self._mode
+
+    @property
+    def duration(self):
+        """Get duration and it's unit."""
+        return self._duration, self._duration_unit
 
     @classmethod
-    def fromxml(cls: Type[A], element: ET.Element) -> A:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
-        elem = find(element, "Rule")
-        if elem is None:
+        element = find(element, "Rule")
+        if element is None:
             return cls(None, None, None)
-        elem = cast(ET.Element, find(elem, "DefaultRetention", True))
-        mode = findtext(elem, "Mode")
+        element = find(element, "DefaultRetention")
+        mode = findtext(element, "Mode")
         duration_unit = DAYS
-        duration = findtext(elem, duration_unit)
+        duration = findtext(element, duration_unit)
         if not duration:
             duration_unit = YEARS
-            duration = findtext(elem, duration_unit)
-        if not duration:
-            raise ValueError(f"XML element <{DAYS}> or <{YEARS}> not found")
-        return cls(
-            mode=mode,
-            duration=int(duration),
-            duration_unit=duration_unit,
-        )
+            duration = findtext(element, duration_unit)
+        duration = int(duration)
+        return cls(mode, duration, duration_unit)
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
         element = Element("ObjectLockConfiguration")
         SubElement(element, "ObjectLockEnabled", ENABLED)
-        if self.mode:
+        if self._mode:
             rule = SubElement(element, "Rule")
             retention = SubElement(rule, "DefaultRetention")
-            SubElement(retention, "Mode", self.mode)
-            if not self.duration_unit:
-                raise ValueError("duration unit must be provided")
-            SubElement(retention, self.duration_unit, str(self.duration))
+            SubElement(retention, "Mode", self._mode)
+            SubElement(retention, self._duration_unit, str(self._duration))
         return element

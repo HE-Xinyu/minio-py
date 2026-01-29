@@ -16,31 +16,30 @@
 
 """Request/response of PutObjectLegalHold and GetObjectLegalHold S3 APIs."""
 
-from __future__ import absolute_import, annotations
-
-from dataclasses import dataclass
-from typing import Optional, Type, TypeVar
-from xml.etree import ElementTree as ET
+from __future__ import absolute_import
 
 from .xml import Element, SubElement, findtext
 
-A = TypeVar("A", bound="LegalHold")
 
-
-@dataclass(frozen=True)
 class LegalHold:
     """Legal hold configuration."""
 
-    status: bool = False
+    def __init__(self, status=False):
+        self._status = status
+
+    @property
+    def status(self):
+        """Get status."""
+        return self._status
 
     @classmethod
-    def fromxml(cls: Type[A], element: ET.Element) -> A:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
         status = findtext(element, "Status")
-        return cls(status=status == "ON")
+        return cls(status == "ON")
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
         element = Element("LegalHold")
-        SubElement(element, "Status", "ON" if self.status is True else "OFF")
+        SubElement(element, "Status", "ON" if self._status is True else "OFF")
         return element

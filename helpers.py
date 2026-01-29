@@ -16,7 +16,7 @@
 
 """Helper functions."""
 
-from __future__ import absolute_import, annotations, division, unicode_literals
+from __future__ import absolute_import, division, unicode_literals
 
 import base64
 import errno
@@ -26,19 +26,14 @@ import os
 import platform
 import re
 import urllib.parse
-from dataclasses import dataclass
-from datetime import datetime
 from queue import Queue
 from threading import BoundedSemaphore, Thread
-from typing import BinaryIO, Dict, List, Mapping, Optional, Tuple, Union
-
-from typing_extensions import Protocol
-from urllib3._collections import HTTPHeaderDict
 
 from . import __title__, __version__
 from .sse import Sse, SseCustomerKey
 from .time import to_iso8601utc
 
+# Constants
 _DEFAULT_USER_AGENT = (
     f"MinIO ({platform.system()}; {platform.machine()}) "
     f"{__title__}/{__version__}"
@@ -80,15 +75,8 @@ _AWS_S3_PREFIX_REGEX = re.compile(_AWS_S3_PREFIX, re.IGNORECASE)
 _REGION_REGEX = re.compile(r'^((?!_)(?!-)[a-z_\d-]{1,63}(?<!-)(?<!_))$',
                            re.IGNORECASE)
 
-DictType = Dict[str, Union[str, List[str], Tuple[str]]]
 
-
-def quote(
-        resource: str,
-        safe: str = "/",
-        encoding: Optional[str] = None,
-        errors: Optional[str] = None,
-) -> str:
+def quote(resource, safe='/', encoding=None, errors=None):
     """
     Wrapper to urllib.parse.quote() replacing back to '~' for older python
     versions.
@@ -101,44 +89,45 @@ def quote(
     ).replace("%7E", "~")
 
 
-def queryencode(
-        query: str,
-        safe: str = "",
-        encoding: Optional[str] = None,
-        errors: Optional[str] = None,
-) -> str:
+def queryencode(query, safe='', encoding=None, errors=None):
     """Encode query parameter value."""
     return quote(query, safe, encoding, errors)
 
 
-def headers_to_strings(
-        headers: Mapping[str, str | list[str] | tuple[str]],
-        titled_key: bool = False,
-) -> str:
+def headers_to_strings(headers, titled_key=False):
     """Convert HTTP headers to multi-line string."""
-    values = []
-    for key, value in headers.items():
-        key = key.title() if titled_key else key
-        for item in value if isinstance(value, (list, tuple)) else [value]:
-            item = re.sub(
-                r"Credential=([^/]+)",
-                "Credential=*REDACTED*",
-                re.sub(r"Signature=([0-9a-f]+)", "Signature=*REDACTED*", item),
-            ) if titled_key else item
-            values.append(f"{key}: {item}")
-    return "\n".join(values)
+    def _get_key(key):
+        return key.title() if titled_key else key
+
+    def _get_value(value):
+        return re.sub(
+            r"Credential=([^/]+)",
+            "Credential=*REDACTED*",
+            re.sub(
+                r"Signature=([0-9a-f]+)",
+                "Signature=*REDACTED*",
+                value if isinstance(value, str) else str(value),
+            ),
+        ) if titled_key else value
+
+    return "\n".join(
+        [
+            f"{_get_key(key)}: {_get_value(value)}"
+            for key, value in headers.items()
+        ]
+    )
 
 
-def _validate_sizes(object_size: int, part_size: int):
+def _validate_sizes(object_size, part_size):
     """Validate object and part size."""
     if part_size > 0:
         if part_size < MIN_PART_SIZE:
             raise ValueError(
-                f"part size {part_size} is not supported; minimum allowed 5MiB"
+                f"part size {part_size} is not supported; minimum allowed 5MiB",
             )
         if part_size > MAX_PART_SIZE:
             raise ValueError(
-                f"part size {part_size} is not supported; maximum allowed 5GiB"
+                f"part size {part_size} is not supported; maximum allowed 5GiB",
             )
 
     if object_size >= 0:
@@ -153,7 +142,7 @@ def _validate_sizes(object_size: int, part_size: int):
         )
 
 
-def _get_part_info(object_size: int, part_size: int):
+def _get_part_info(object_size, part_size):
     """Compute part information for object and part size."""
     _validate_sizes(object_size, part_size)
 
@@ -170,7 +159,7 @@ def _get_part_info(object_size: int, part_size: int):
     return part_size, math.ceil(object_size / part_size) if part_size else 1
 
 
-def get_part_info(object_size: int, part_size: int) -> tuple[int, int]:
+def get_part_info(object_size, part_size):
     """Compute part information for object and part size."""
     part_size, part_count = _get_part_info(object_size, part_size)
     if part_count > MAX_MULTIPART_COUNT:
@@ -181,22 +170,7 @@ def get_part_info(object_size: int, part_size: int) -> tuple[int, int]:
     return part_size, part_count
 
 
-class ProgressType(Protocol):
-    """typing stub for Put/Get object progress."""
-
-    def set_meta(self, object_name: str, total_length: int):
-        """Set process meta information."""
-
-    def update(self, length: int):
-        """Set current progress length."""
-
-
-def read_part_data(
-        stream: BinaryIO,
-        size: int,
-        part_data: bytes = b"",
-        progress: Optional[ProgressType] = None,
-) -> bytes:
+def read_part_data(stream, size, part_data=b'', progress=None):
     """Read part data of given size from stream."""
     size -= len(part_data)
     while size:
@@ -212,7 +186,7 @@ def read_part_data(
     return part_data
 
 
-def makedirs(path: str):
+def makedirs(path):
     """Wrapper of os.makedirs() ignores errno.EEXIST."""
     try:
         if path:
@@ -225,11 +199,7 @@ def makedirs(path: str):
             raise ValueError(f"path {path} is not a directory") from exc
 
 
-def check_bucket_name(
-        bucket_name: str,
-        strict: bool = False,
-        s3_check: bool = False,
-):
+def check_bucket_name(bucket_name, strict=False, s3_check=False):
     """Check whether bucket name is valid optional with strict check or not."""
 
     if strict:
@@ -259,7 +229,7 @@ def check_bucket_name(
                          "'--ol-s3'")
 
 
-def check_non_empty_string(string: str | bytes):
+def check_non_empty_string(string):
     """Check whether given string is not empty."""
     try:
         if not string.strip():
@@ -268,17 +238,7 @@ def check_non_empty_string(string: str | bytes):
         raise TypeError() from exc
 
 
-def check_object_name(object_name: str):
-    """Check whether given object name is valid."""
-    check_non_empty_string(object_name)
-    tokens = object_name.split("/")
-    if "." in tokens or ".." in tokens:
-        raise ValueError(
-            "object name with '.' or '..' path segment is not supported",
-        )
-
-
-def is_valid_policy_type(policy: str | bytes):
+def is_valid_policy_type(policy):
     """
     Validate if policy is type str
 
@@ -294,54 +254,43 @@ def is_valid_policy_type(policy: str | bytes):
     return True
 
 
-def check_ssec(sse: Optional[SseCustomerKey]):
+def check_ssec(sse):
     """Check sse is SseCustomerKey type or not."""
     if sse and not isinstance(sse, SseCustomerKey):
         raise ValueError("SseCustomerKey type is required")
 
 
-def check_sse(sse: Optional[Sse]):
+def check_sse(sse):
     """Check sse is Sse type or not."""
     if sse and not isinstance(sse, Sse):
         raise ValueError("Sse type is required")
 
 
-def md5sum_hash(data: Optional[str | bytes]) -> Optional[str]:
+def md5sum_hash(data):
     """Compute MD5 of data and return hash as Base64 encoded value."""
     if data is None:
         return None
 
     # indicate md5 hashing algorithm is not used in a security context.
     # Refer https://bugs.python.org/issue9216 for more information.
-    hasher = hashlib.new(  # type: ignore[call-arg]
-        "md5",
-        usedforsecurity=False,
-    )
+    hasher = hashlib.new("md5", usedforsecurity=False)
     hasher.update(data.encode() if isinstance(data, str) else data)
     md5sum = base64.b64encode(hasher.digest())
     return md5sum.decode() if isinstance(md5sum, bytes) else md5sum
 
 
-def sha256_hash(data: Optional[str | bytes]) -> str:
+def sha256_hash(data):
     """Compute SHA-256 of data and return hash as hex encoded value."""
     data = data or b""
     hasher = hashlib.sha256()
     hasher.update(data.encode() if isinstance(data, str) else data)
     sha256sum = hasher.hexdigest()
-    if isinstance(sha256sum, bytes):
-        return sha256sum.decode()
-    return sha256sum
+    return sha256sum.decode() if isinstance(sha256sum, bytes) else sha256sum
 
 
 def url_replace(
-        *,
-        url: urllib.parse.SplitResult,
-        scheme: Optional[str] = None,
-        netloc: Optional[str] = None,
-        path: Optional[str] = None,
-        query: Optional[str] = None,
-        fragment: Optional[str] = None,
-) -> urllib.parse.SplitResult:
+        url, scheme=None, netloc=None, path=None, query=None, fragment=None
+):
     """Return new URL with replaced properties in given URL."""
     return urllib.parse.SplitResult(
         scheme if scheme is not None else url.scheme,
@@ -352,14 +301,14 @@ def url_replace(
     )
 
 
-def _metadata_to_headers(metadata: DictType) -> dict[str, list[str]]:
+def _metadata_to_headers(metadata):
     """Convert user metadata to headers."""
-    def normalize_key(key: str) -> str:
+    def normalize_key(key):
         if not key.lower().startswith("x-amz-meta-"):
             key = "X-Amz-Meta-" + key
         return key
 
-    def to_string(value) -> str:
+    def to_string(value):
         value = str(value)
         try:
             value.encode("us-ascii")
@@ -370,7 +319,7 @@ def _metadata_to_headers(metadata: DictType) -> dict[str, list[str]]:
             ) from exc
         return value
 
-    def normalize_value(values: str | list[str] | tuple[str]) -> list[str]:
+    def normalize_value(values):
         if not isinstance(values, (list, tuple)):
             values = [values]
         return [to_string(value) for value in values]
@@ -381,11 +330,11 @@ def _metadata_to_headers(metadata: DictType) -> dict[str, list[str]]:
     }
 
 
-def normalize_headers(headers: Optional[DictType]) -> DictType:
+def normalize_headers(headers):
     """Normalize headers by prefixing 'X-Amz-Meta-' for user metadata."""
     headers = {str(key): value for key, value in (headers or {}).items()}
 
-    def guess_user_metadata(key: str) -> bool:
+    def guess_user_metadata(key):
         key = key.lower()
         return not (
             key.startswith("x-amz-") or
@@ -410,13 +359,7 @@ def normalize_headers(headers: Optional[DictType]) -> DictType:
     return headers
 
 
-def genheaders(
-        headers: Optional[DictType],
-        sse: Optional[Sse],
-        tags: Optional[dict[str, str]],
-        retention,
-        legal_hold: bool,
-) -> DictType:
+def genheaders(headers, sse, tags, retention, legal_hold):
     """Generate headers for given parameters."""
     headers = normalize_headers(headers)
     headers.update(sse.headers() if sse else {})
@@ -431,18 +374,14 @@ def genheaders(
     if retention and retention.mode:
         headers["x-amz-object-lock-mode"] = retention.mode
         headers["x-amz-object-lock-retain-until-date"] = (
-            to_iso8601utc(retention.retain_until_date) or ""
+            to_iso8601utc(retention.retain_until_date)
         )
     if legal_hold:
         headers["x-amz-object-lock-legal-hold"] = "ON"
     return headers
 
 
-def _get_aws_info(
-        host: str,
-        https: bool,
-        region: Optional[str],
-) -> tuple[Optional[dict], Optional[str]]:
+def _get_aws_info(host, https, region):
     """Extract AWS domain information. """
 
     if not _HOSTNAME_REGEX.match(host):
@@ -455,14 +394,10 @@ def _get_aws_info(
     if not _AWS_ENDPOINT_REGEX.match(host):
         return (None, None)
 
-    if host.startswith("ec2-"):
-        return (None, None)
-
     if not _AWS_S3_ENDPOINT_REGEX.match(host):
         raise ValueError(f"invalid Amazon AWS host {host}")
 
-    matcher = _AWS_S3_PREFIX_REGEX.match(host)
-    end = matcher.end() if matcher else 0
+    end = _AWS_S3_PREFIX_REGEX.match(host).end()
     aws_s3_prefix = host[:end]
 
     if "s3-accesspoint" in aws_s3_prefix and not https:
@@ -472,7 +407,7 @@ def _get_aws_info(
     dualstack = tokens[0] == "dualstack"
     if dualstack:
         tokens = tokens[1:]
-    region_in_host = ""
+    region_in_host = None
     if tokens[0] not in ["vpce", "amazonaws"]:
         region_in_host = tokens[0]
         tokens = tokens[1:]
@@ -499,7 +434,7 @@ def _get_aws_info(
              "dualstack": dualstack}, None)
 
 
-def _parse_url(endpoint: str) -> urllib.parse.SplitResult:
+def _parse_url(endpoint):
     """Parse url string."""
 
     url = urllib.parse.urlsplit(endpoint)
@@ -508,12 +443,12 @@ def _parse_url(endpoint: str) -> urllib.parse.SplitResult:
     if url.scheme.lower() not in ["http", "https"]:
         raise ValueError("scheme in endpoint must be http or https")
 
-    url = url_replace(url=url, scheme=url.scheme.lower())
+    url = url_replace(url, scheme=url.scheme.lower())
 
     if url.path and url.path != "/":
         raise ValueError("path in endpoint is not allowed")
 
-    url = url_replace(url=url, path="")
+    url = url_replace(url, path="")
 
     if url.query:
         raise ValueError("query in endpoint is not allowed")
@@ -536,30 +471,24 @@ def _parse_url(endpoint: str) -> urllib.parse.SplitResult:
             (url.scheme == "http" and url.port == 80) or
             (url.scheme == "https" and url.port == 443)
     ):
-        url = url_replace(url=url, netloc=host)
+        url = url_replace(url, netloc=host)
 
     return url
 
 
 class BaseURL:
     """Base URL of S3 endpoint."""
-    _aws_info: Optional[dict]
-    _virtual_style_flag: bool
-    _url: urllib.parse.SplitResult
-    _region: Optional[str]
-    _accelerate_host_flag: bool
 
-    def __init__(self, endpoint: str, region: Optional[str]):
+    def __init__(self, endpoint, region):
         url = _parse_url(endpoint)
 
         if region and not _REGION_REGEX.match(region):
             raise ValueError(f"invalid region {region}")
 
-        hostname = url.hostname or ""
         self._aws_info, region_in_host = _get_aws_info(
-            hostname, url.scheme == "https", region)
+            url.hostname, url.scheme == "https", region)
         self._virtual_style_flag = (
-            self._aws_info is not None or hostname.endswith("aliyuncs.com")
+            self._aws_info or url.hostname.endswith("aliyuncs.com")
         )
         self._url = url
         self._region = region or region_in_host
@@ -571,32 +500,32 @@ class BaseURL:
             )
 
     @property
-    def region(self) -> Optional[str]:
+    def region(self):
         """Get region."""
         return self._region
 
     @property
-    def is_https(self) -> bool:
+    def is_https(self):
         """Check if scheme is HTTPS."""
         return self._url.scheme == "https"
 
     @property
-    def host(self) -> str:
+    def host(self):
         """Get hostname."""
         return self._url.netloc
 
     @property
-    def is_aws_host(self) -> bool:
+    def is_aws_host(self):
         """Check if URL points to AWS host."""
         return self._aws_info is not None
 
     @property
-    def aws_s3_prefix(self) -> Optional[str]:
+    def aws_s3_prefix(self):
         """Get AWS S3 domain prefix."""
         return self._aws_info["s3_prefix"] if self._aws_info else None
 
     @aws_s3_prefix.setter
-    def aws_s3_prefix(self, s3_prefix: str):
+    def aws_s3_prefix(self, s3_prefix):
         """Set AWS s3 domain prefix."""
         if not _AWS_S3_PREFIX_REGEX.match(s3_prefix):
             raise ValueError(f"invalid AWS S3 domain prefix {s3_prefix}")
@@ -604,59 +533,50 @@ class BaseURL:
             self._aws_info["s3_prefix"] = s3_prefix
 
     @property
-    def accelerate_host_flag(self) -> bool:
+    def accelerate_host_flag(self):
         """Get AWS accelerate host flag."""
         return self._accelerate_host_flag
 
     @accelerate_host_flag.setter
-    def accelerate_host_flag(self, flag: bool):
+    def accelerate_host_flag(self, flag):
         """Set AWS accelerate host flag."""
         self._accelerate_host_flag = flag
 
     @property
-    def dualstack_host_flag(self) -> bool:
+    def dualstack_host_flag(self):
         """Check if URL points to AWS dualstack host."""
         return self._aws_info["dualstack"] if self._aws_info else False
 
     @dualstack_host_flag.setter
-    def dualstack_host_flag(self, flag: bool):
+    def dualstack_host_flag(self, flag):
         """Set AWS dualstack host."""
         if self._aws_info:
             self._aws_info["dualstack"] = flag
 
     @property
-    def virtual_style_flag(self) -> bool:
+    def virtual_style_flag(self):
         """Check to use virtual style or not."""
         return self._virtual_style_flag
 
     @virtual_style_flag.setter
-    def virtual_style_flag(self, flag: bool):
+    def virtual_style_flag(self, flag):
         """Check to use virtual style or not."""
         self._virtual_style_flag = flag
 
-    @classmethod
-    def _build_aws_url(
-            cls,
-            *,
-            aws_info: dict,
-            url: urllib.parse.SplitResult,
-            bucket_name: Optional[str],
-            enforce_path_style: bool,
-            region: str,
-    ) -> urllib.parse.SplitResult:
+    def _build_aws_url(self, url, bucket_name, enforce_path_style, region):
         """Build URL for given information."""
-        s3_prefix = aws_info["s3_prefix"]
-        domain_suffix = aws_info["domain_suffix"]
+        s3_prefix = self._aws_info["s3_prefix"]
+        domain_suffix = self._aws_info["domain_suffix"]
 
         host = f"{s3_prefix}{domain_suffix}"
         if host in ["s3-external-1.amazonaws.com",
                     "s3-us-gov-west-1.amazonaws.com",
                     "s3-fips-us-gov-west-1.amazonaws.com"]:
-            return url_replace(url=url, netloc=host)
+            return url_replace(url, netloc=host)
 
         netloc = s3_prefix
         if "s3-accelerate" in s3_prefix:
-            if "." in (bucket_name or ""):
+            if "." in bucket_name:
                 raise ValueError(
                     f"bucket name '{bucket_name}' with '.' is not allowed "
                     f"for accelerate endpoint"
@@ -664,19 +584,15 @@ class BaseURL:
             if enforce_path_style:
                 netloc = netloc.replace("-accelerate", "", 1)
 
-        if aws_info["dualstack"]:
+        if self._aws_info["dualstack"]:
             netloc += "dualstack."
         if "s3-accelerate" not in s3_prefix:
             netloc += region + "."
         netloc += domain_suffix
 
-        return url_replace(url=url, netloc=netloc)
+        return url_replace(url, netloc=netloc)
 
-    def _build_list_buckets_url(
-            self,
-            url: urllib.parse.SplitResult,
-            region: Optional[str],
-    ) -> urllib.parse.SplitResult:
+    def _build_list_buckets_url(self, url, region):
         """Build URL for ListBuckets API."""
         if not self._aws_info:
             return url
@@ -688,33 +604,24 @@ class BaseURL:
         if host in ["s3-external-1.amazonaws.com",
                     "s3-us-gov-west-1.amazonaws.com",
                     "s3-fips-us-gov-west-1.amazonaws.com"]:
-            return url_replace(url=url, netloc=host)
+            return url_replace(url, netloc=host)
 
         if s3_prefix.startswith("s3.") or s3_prefix.startswith("s3-"):
             s3_prefix = "s3."
             cn_suffix = ".cn" if domain_suffix.endswith(".cn") else ""
             domain_suffix = f"amazonaws.com{cn_suffix}"
-        return url_replace(
-            url=url,
-            netloc=f"{s3_prefix}{region}.{domain_suffix}",
-        )
+        return url_replace(url, netloc=f"{s3_prefix}{region}.{domain_suffix}")
 
     def build(
-            self,
-            *,
-            method: str,
-            region: str,
-            bucket_name: Optional[str] = None,
-            object_name: Optional[str] = None,
-            query_params: Optional[DictType] = None,
-    ) -> urllib.parse.SplitResult:
+            self, method, region,
+            bucket_name=None, object_name=None, query_params=None,
+    ):
         """Build URL for given information."""
         if not bucket_name and object_name:
             raise ValueError(
                 f"empty bucket name for object name {object_name}",
             )
-
-        url = url_replace(url=self._url, path="/")
+        url = url_replace(self._url, path="/")
 
         query = []
         for key, values in sorted((query_params or {}).items()):
@@ -723,7 +630,7 @@ class BaseURL:
                 f"{queryencode(key)}={queryencode(value)}"
                 for value in sorted(values)
             ]
-        url = url_replace(url=url, query="&".join(query))
+        url = url_replace(url, query="&".join(query))
 
         if not bucket_name:
             return self._build_list_buckets_url(url, region)
@@ -741,48 +648,77 @@ class BaseURL:
         )
 
         if self._aws_info:
-            url = BaseURL._build_aws_url(
-                aws_info=self._aws_info,
-                url=url,
-                bucket_name=bucket_name,
-                enforce_path_style=enforce_path_style,
-                region=region,
-            )
+            url = self._build_aws_url(
+                url, bucket_name, enforce_path_style, region)
 
         netloc = url.netloc
         path = "/"
-
         if enforce_path_style or not self._virtual_style_flag:
             path = f"/{bucket_name}"
         else:
-            netloc = f"{bucket_name}.{netloc}"
+            if self.oss_mark != True:
+                netloc = f"{bucket_name}.{netloc}"
         if object_name:
             path += ("" if path.endswith("/") else "/") + quote(object_name)
 
-        return url_replace(url=url, netloc=netloc, path=path)
+        return url_replace(url, netloc=netloc, path=path)
 
 
-@dataclass(frozen=True)
 class ObjectWriteResult:
     """Result class of any APIs doing object creation."""
-    bucket_name: str
-    object_name: str
-    version_id: Optional[str]
-    etag: Optional[str]
-    http_headers: HTTPHeaderDict
-    last_modified: Optional[datetime] = None
-    location: Optional[str] = None
+
+    def __init__(
+            self, bucket_name, object_name, version_id, etag, http_headers,
+            last_modified=None, location=None,
+    ):
+        self._bucket_name = bucket_name
+        self._object_name = object_name
+        self._version_id = version_id
+        self._etag = etag
+        self._http_headers = http_headers
+        self._last_modified = last_modified
+        self._location = location
+
+    @property
+    def bucket_name(self):
+        """Get bucket name."""
+        return self._bucket_name
+
+    @property
+    def object_name(self):
+        """Get object name."""
+        return self._object_name
+
+    @property
+    def version_id(self):
+        """Get version ID."""
+        return self._version_id
+
+    @property
+    def etag(self):
+        """Get etag."""
+        return self._etag
+
+    @property
+    def http_headers(self):
+        """Get HTTP headers."""
+        return self._http_headers
+
+    @property
+    def last_modified(self):
+        """Get last-modified time."""
+        return self._last_modified
+
+    @property
+    def location(self):
+        """Get location."""
+        return self._location
 
 
 class Worker(Thread):
     """ Thread executing tasks from a given tasks queue """
 
-    def __init__(
-            self,
-            tasks_queue: Queue,
-            results_queue: Queue,
-            exceptions_queue: Queue,
-    ):
+    def __init__(self, tasks_queue, results_queue, exceptions_queue):
         Thread.__init__(self, daemon=True)
         self._tasks_queue = tasks_queue
         self._results_queue = results_queue
@@ -796,32 +732,26 @@ class Worker(Thread):
             if not task:
                 self._tasks_queue.task_done()
                 break
-            func, args, kargs, cleanup_func = task
             # No exception detected in any thread,
             # continue the execution.
             if self._exceptions_queue.empty():
+                # Execute the task
+                func, args, kargs, cleanup_func = task
                 try:
                     result = func(*args, **kargs)
                     self._results_queue.put(result)
                 except Exception as ex:  # pylint: disable=broad-except
                     self._exceptions_queue.put(ex)
-
-            # call cleanup i.e. Semaphore.release irrespective of task
-            # execution to avoid race condition.
-            cleanup_func()
+                finally:
+                    cleanup_func()
             # Mark this task as done, whether an exception happened or not
             self._tasks_queue.task_done()
 
 
 class ThreadPool:
     """ Pool of threads consuming tasks from a queue """
-    _results_queue: Queue
-    _exceptions_queue: Queue
-    _tasks_queue: Queue
-    _sem: BoundedSemaphore
-    _num_threads: int
 
-    def __init__(self, num_threads: int):
+    def __init__(self, num_threads):
         self._results_queue = Queue()
         self._exceptions_queue = Queue()
         self._tasks_queue = Queue()
@@ -846,7 +776,7 @@ class ThreadPool:
                 self._tasks_queue, self._results_queue, self._exceptions_queue,
             )
 
-    def result(self) -> Queue:
+    def result(self):
         """ Stop threads and return the result of all called tasks """
         # Send None to all threads to cleanly stop them
         for _ in range(self._num_threads):

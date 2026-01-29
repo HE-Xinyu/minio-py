@@ -22,5 +22,5 @@ from .providers import (AssumeRoleProvider, AWSConfigProvider,
                         CertificateIdentityProvider, ChainedProvider,
                         ClientGrantsProvider, EnvAWSProvider, EnvMinioProvider,
                         IamAwsProvider, LdapIdentityProvider,
-                        MinioClientConfigProvider, Provider, StaticProvider,
+                        MinioClientConfigProvider, StaticProvider,
                         WebIdentityProvider)

@@ -17,13 +17,10 @@
 """Common request/response configuration of S3 APIs."""
 # pylint: disable=invalid-name
 
-from __future__ import absolute_import, annotations
+from __future__ import absolute_import
 
-from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-from datetime import datetime
-from typing import IO, Optional, Type, TypeVar, cast
-from xml.etree import ElementTree as ET
+import datetime
+from abc import ABCMeta
 
 from .error import MinioException
 from .helpers import quote
@@ -42,17 +39,15 @@ _MAX_VALUE_LENGTH = 256
 _MAX_OBJECT_TAG_COUNT = 10
 _MAX_TAG_COUNT = 50
 
-A = TypeVar("A", bound="Tags")
-
 
 class Tags(dict):
     """dict extended to bucket/object tags."""
 
-    def __init__(self, for_object: bool = False):
+    def __init__(self, for_object=False):
         self._for_object = for_object
         super().__init__()
 
-    def __setitem__(self, key: str, value: str):
+    def __setitem__(self, key, value):
         limit = _MAX_OBJECT_TAG_COUNT if self._for_object else _MAX_TAG_COUNT
         if len(self) == limit:
             tag_type = "object" if self._for_object else "bucket"
@@ -64,30 +59,28 @@ class Tags(dict):
         super().__setitem__(key, value)
 
     @classmethod
-    def new_bucket_tags(cls: Type[A]) -> A:
+    def new_bucket_tags(cls):
         """Create new bucket tags."""
         return cls()
 
     @classmethod
-    def new_object_tags(cls: Type[A]) -> A:
+    def new_object_tags(cls):
         """Create new object tags."""
         return cls(True)
 
     @classmethod
-    def fromxml(cls: Type[A], element: ET.Element) -> A:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
         elements = findall(element, "Tag")
         obj = cls()
         for tag in elements:
-            key = cast(str, findtext(tag, "Key", True))
-            value = cast(str, findtext(tag, "Value", True))
+            key = findtext(tag, "Key", True)
+            value = findtext(tag, "Value", True)
             obj[key] = value
         return obj
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
         for key, value in self.items():
             tag = SubElement(element, "Tag")
             SubElement(tag, "Key", key)
@@ -95,58 +88,66 @@ class Tags(dict):
         return element
 
 
-B = TypeVar("B", bound="Tag")
-
-
-@dataclass(frozen=True)
 class Tag:
     """Tag."""
 
-    key: str
-    value: str
-
-    def __post_init__(self):
-        if not self.key:
+    def __init__(self, key, value):
+        if not key:
             raise ValueError("key must be provided")
-        if self.value is None:
+        if value is None:
             raise ValueError("value must be provided")
+        self._key = key
+        self._value = value
+
+    @property
+    def key(self):
+        """Get key."""
+        return self._key
+
+    @property
+    def value(self):
+        """Get value."""
+        return self._value
 
     @classmethod
-    def fromxml(cls: Type[B], element: ET.Element) -> B:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
-        element = cast(ET.Element, find(element, "Tag", True))
-        key = cast(str, findtext(element, "Key", True))
-        value = cast(str, findtext(element, "Value", True))
+        element = find(element, "Tag")
+        key = findtext(element, "Key", True)
+        value = findtext(element, "Value", True)
         return cls(key, value)
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
         element = SubElement(element, "Tag")
-        SubElement(element, "Key", self.key)
-        SubElement(element, "Value", self.value)
+        SubElement(element, "Key", self._key)
+        SubElement(element, "Value", self._value)
         return element
 
 
-C = TypeVar("C", bound="AndOperator")
-
-
-@dataclass(frozen=True)
 class AndOperator:
     """AND operator."""
 
-    prefix: Optional[str] = None
-    tags: Optional[Tags] = None
-
-    def __post_init__(self):
-        if self.prefix is None and not self.tags:
+    def __init__(self, prefix=None, tags=None):
+        if prefix is None and not tags:
             raise ValueError("at least prefix or tags must be provided")
+        self._prefix = prefix
+        self._tags = tags
+
+    @property
+    def prefix(self):
+        """Get prefix."""
+        return self._prefix
+
+    @property
+    def tags(self):
+        """Get tags."""
+        return self._tags
 
     @classmethod
-    def fromxml(cls: Type[C], element: ET.Element) -> C:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
-        element = cast(ET.Element, find(element, "And", True))
+        element = find(element, "And")
         prefix = findtext(element, "Prefix")
         tags = (
             None if find(element, "Tag") is None
@@ -154,42 +155,50 @@ class AndOperator:
         )
         return cls(prefix, tags)
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
         element = SubElement(element, "And")
-        if self.prefix is not None:
-            SubElement(element, "Prefix", self.prefix)
-        if self.tags is not None:
-            self.tags.toxml(element)
+        if self._prefix is not None:
+            SubElement(element, "Prefix", self._prefix)
+        if self._tags is not None:
+            self._tags.toxml(element)
         return element
 
 
-D = TypeVar("D", bound="Filter")
-
-
-@dataclass(frozen=True)
 class Filter:
     """Lifecycle rule filter."""
 
-    and_operator: Optional[AndOperator] = None
-    prefix: Optional[str] = None
-    tag: Optional[Tag] = None
-
-    def __post_init__(self):
+    def __init__(self, and_operator=None, prefix=None, tag=None):
         valid = (
-            (self.and_operator is not None) ^
-            (self.prefix is not None) ^
-            (self.tag is not None)
+            (and_operator is not None) ^
+            (prefix is not None) ^
+            (tag is not None)
         )
         if not valid:
             raise ValueError("only one of and, prefix or tag must be provided")
+        self._and_operator = and_operator
+        self._prefix = prefix
+        self._tag = tag
+
+    @property
+    def and_operator(self):
+        """Get AND operator."""
+        return self._and_operator
+
+    @property
+    def prefix(self):
+        """Get prefix."""
+        return self._prefix
+
+    @property
+    def tag(self):
+        """Get tag."""
+        return self._tag
 
     @classmethod
-    def fromxml(cls: Type[D], element: ET.Element) -> D:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
-        element = cast(ET.Element, find(element, "Filter", True))
+        element = find(element, "Filter")
         and_operator = (
             None if find(element, "And") is None
             else AndOperator.fromxml(element)
@@ -198,208 +207,239 @@ class Filter:
         tag = None if find(element, "Tag") is None else Tag.fromxml(element)
         return cls(and_operator, prefix, tag)
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
         element = SubElement(element, "Filter")
-        if self.and_operator:
-            self.and_operator.toxml(element)
-        if self.prefix is not None:
-            SubElement(element, "Prefix", self.prefix)
-        if self.tag is not None:
-            self.tag.toxml(element)
+        if self._and_operator:
+            self._and_operator.toxml(element)
+        if self._prefix is not None:
+            SubElement(element, "Prefix", self._prefix)
+        if self._tag is not None:
+            self._tag.toxml(element)
         return element
 
 
-@dataclass(frozen=True)
-class BaseRule(ABC):
+class BaseRule:
     """Base rule class for Replication and Lifecycle."""
-    status: str
-    rule_filter: Optional[Filter] = None
-    rule_id: Optional[str] = None
+    __metaclass__ = ABCMeta
 
-    def __post_init__(self):
-        check_status(self.status)
-        if self.rule_id is not None:
-            self.rule_id = self.rule_id.strip()
-            if not self.rule_id:
+    def __init__(self, rule_filter=None, rule_id=None):
+        if rule_id is not None:
+            rule_id = rule_id.strip()
+            if not rule_id:
                 raise ValueError("rule ID must be non-empty string")
-            if len(self.rule_id) > 255:
+            if len(rule_id) > 255:
                 raise ValueError("rule ID must not exceed 255 characters")
+        self._rule_filter = rule_filter
+        self._rule_id = rule_id
 
-    @abstractmethod
-    def _require_subclass_implementation(self) -> None:
-        """Dummy abstract method to enforce abstract class behavior."""
+    @property
+    def rule_filter(self):
+        """Get replication rule filter."""
+        return self._rule_filter
+
+    @property
+    def rule_id(self):
+        """Get rule ID."""
+        return self._rule_id
 
     @staticmethod
-    def parsexml(
-            element: ET.Element,
-    ) -> tuple[str, Optional[Filter], Optional[str]]:
+    def parsexml(element):
         """Parse XML and return filter and ID."""
         return (
-            cast(str, findtext(element, "Status", True)),
-            (
-                None if find(element, "Filter") is None
-                else Filter.fromxml(element)
-            ),
-            findtext(element, "ID"),
-        )
+            None if find(element, "Filter") is None
+            else Filter.fromxml(element)
+        ), findtext(element, "ID")
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
-        SubElement(element, "Status", self.status)
-        if self.rule_filter:
-            self.rule_filter.toxml(element)
-        if self.rule_id is not None:
-            SubElement(element, "ID", self.rule_id)
+        if self._rule_filter:
+            self._rule_filter.toxml(element)
+        if self._rule_id is not None:
+            SubElement(element, "ID", self._rule_id)
         return element
 
 
-def check_status(status: str):
+def check_status(status):
     """Validate status."""
     if status not in [ENABLED, DISABLED]:
         raise ValueError("status must be 'Enabled' or 'Disabled'")
 
 
-@dataclass
-class ObjectConditionalReadArgs(ABC):
+class ObjectConditionalReadArgs:
     """Base argument class holds condition properties for reading object."""
-    bucket_name: str
-    object_name: str
-    region: Optional[str] = None
-    version_id: Optional[str] = None
-    ssec: Optional[SseCustomerKey] = None
-    offset: Optional[int] = None
-    length: Optional[int] = None
-    match_etag: Optional[str] = None
-    not_match_etag: Optional[str] = None
-    modified_since: Optional[datetime] = None
-    unmodified_since: Optional[datetime] = None
+    __metaclass__ = ABCMeta
 
-    def __post_init__(self):
-        if (
-                self.ssec is not None and
-                not isinstance(self.ssec, SseCustomerKey)
-        ):
+    def __init__(self, bucket_name, object_name, region=None, version_id=None,
+                 ssec=None, offset=None, length=None, match_etag=None,
+                 not_match_etag=None, modified_since=None,
+                 unmodified_since=None):
+        if ssec is not None and not isinstance(ssec, SseCustomerKey):
             raise ValueError("ssec must be SseCustomerKey type")
-        if self.offset is not None and self.offset < 0:
+        if offset is not None and offset < 0:
             raise ValueError("offset should be zero or greater")
-        if self.length is not None and self.length <= 0:
+        if length is not None and length <= 0:
             raise ValueError("length should be greater than zero")
-        if self.match_etag is not None and self.match_etag == "":
+        if match_etag is not None and match_etag == "":
             raise ValueError("match_etag must not be empty")
-        if self.not_match_etag is not None and self.not_match_etag == "":
+        if not_match_etag is not None and not_match_etag == "":
             raise ValueError("not_match_etag must not be empty")
         if (
-                self.modified_since is not None and
-                not isinstance(self.modified_since, datetime)
+                modified_since is not None and
+                not isinstance(modified_since, datetime.datetime)
         ):
-            raise ValueError("modified_since must be datetime type")
+            raise ValueError("modified_since must be datetime.datetime type")
         if (
-                self.unmodified_since is not None and
-                not isinstance(self.unmodified_since, datetime)
+                unmodified_since is not None and
+                not isinstance(unmodified_since, datetime.datetime)
         ):
-            raise ValueError("unmodified_since must be datetime type")
+            raise ValueError("unmodified_since must be datetime.datetime type")
 
-    @abstractmethod
-    def _require_subclass_implementation(self) -> None:
-        """Dummy abstract method to enforce abstract class behavior."""
+        self._bucket_name = bucket_name
+        self._object_name = object_name
+        self._region = region
+        self._version_id = version_id
+        self._ssec = ssec
+        self._offset = offset
+        self._length = length
+        self._match_etag = match_etag
+        self._not_match_etag = not_match_etag
+        self._modified_since = modified_since
+        self._unmodified_since = unmodified_since
 
-    def gen_copy_headers(self) -> dict[str, str]:
+    @property
+    def bucket_name(self):
+        """Get bucket name."""
+        return self._bucket_name
+
+    @property
+    def object_name(self):
+        """Get object name."""
+        return self._object_name
+
+    @property
+    def region(self):
+        """Get region."""
+        return self._region
+
+    @property
+    def version_id(self):
+        """Get version ID."""
+        return self._version_id
+
+    @property
+    def ssec(self):
+        """Get SSE-C."""
+        return self._ssec
+
+    @property
+    def offset(self):
+        """Get offset."""
+        return self._offset
+
+    @property
+    def length(self):
+        """Get length."""
+        return self._length
+
+    @property
+    def match_etag(self):
+        """Get match ETag condition."""
+        return self._match_etag
+
+    @property
+    def not_match_etag(self):
+        """Get not-match ETag condition."""
+        return self._not_match_etag
+
+    @property
+    def modified_since(self):
+        """Get modified since condition."""
+        return self._modified_since
+
+    @property
+    def unmodified_since(self):
+        """Get unmodified since condition."""
+        return self._unmodified_since
+
+    def gen_copy_headers(self):
         """Generate copy source headers."""
-        copy_source = quote("/" + self.bucket_name + "/" + self.object_name)
-        if self.version_id:
-            copy_source += "?versionId=" + quote(self.version_id)
+        copy_source = quote("/" + self._bucket_name + "/" + self._object_name)
+        if self._version_id:
+            copy_source += "?versionId=" + quote(self._version_id)
 
         headers = {"x-amz-copy-source": copy_source}
-        if self.ssec:
-            headers.update(self.ssec.copy_headers())
-        if self.match_etag:
-            headers["x-amz-copy-source-if-match"] = self.match_etag
-        if self.not_match_etag:
-            headers["x-amz-copy-source-if-none-match"] = self.not_match_etag
-        if self.modified_since:
+        if self._ssec:
+            headers.update(self._ssec.copy_headers())
+        if self._match_etag:
+            headers["x-amz-copy-source-if-match"] = self._match_etag
+        if self._not_match_etag:
+            headers["x-amz-copy-source-if-none-match"] = self._not_match_etag
+        if self._modified_since:
             headers["x-amz-copy-source-if-modified-since"] = (
-                to_http_header(self.modified_since)
+                to_http_header(self._modified_since)
             )
-        if self.unmodified_since:
+        if self._unmodified_since:
             headers["x-amz-copy-source-if-unmodified-since"] = (
-                to_http_header(self.unmodified_since)
+                to_http_header(self._unmodified_since)
             )
         return headers
 
 
-E = TypeVar("E", bound="CopySource")
-
-
-@dataclass
 class CopySource(ObjectConditionalReadArgs):
     """A source object definition for copy_object method."""
-
-    def _require_subclass_implementation(self) -> None:
-        """Dummy abstract method to enforce abstract class behavior."""
-
     @classmethod
-    def of(cls: Type[E], src: ObjectConditionalReadArgs) -> E:
+    def of(cls, src):
         """Create CopySource from another source."""
         return cls(
-            bucket_name=src.bucket_name,
-            object_name=src.object_name,
-            region=src.region,
-            version_id=src.version_id,
-            ssec=src.ssec,
-            offset=src.offset,
-            length=src.length,
-            match_etag=src.match_etag,
-            not_match_etag=src.not_match_etag,
-            modified_since=src.modified_since,
-            unmodified_since=src.unmodified_since,
+            src.bucket_name, src.object_name, src.region, src.version_id,
+            src.ssec, src.offset, src.length, src.match_etag,
+            src.not_match_etag, src.modified_since, src.unmodified_since,
         )
 
 
-F = TypeVar("F", bound="ComposeSource")
-
-
-@dataclass
 class ComposeSource(ObjectConditionalReadArgs):
     """A source object definition for compose_object method."""
-    _object_size: Optional[int] = field(default=None, init=False)
-    _headers: Optional[dict[str, str]] = field(default=None, init=False)
 
-    def _require_subclass_implementation(self) -> None:
-        """Dummy abstract method to enforce abstract class behavior."""
+    def __init__(self, bucket_name, object_name, region=None, version_id=None,
+                 ssec=None, offset=None, length=None, match_etag=None,
+                 not_match_etag=None, modified_since=None,
+                 unmodified_since=None):
+        super().__init__(
+            bucket_name, object_name, region, version_id, ssec, offset, length,
+            match_etag, not_match_etag, modified_since, unmodified_since,
+        )
+        self._object_size = None
+        self._headers = None
 
-    def _validate_size(self, object_size: int):
+    def _validate_size(self, object_size):
         """Validate object size with offset and length."""
         def make_error(name, value):
-            ver = ("?versionId="+self.version_id) if self.version_id else ""
+            ver = ("?versionId="+self._version_id) if self._version_id else ""
             return ValueError(
-                f"Source {self.bucket_name}/{self.object_name}{ver}: "
+                f"Source {self._bucket_name}/{self._object_name}{ver}: "
                 f"{name} {value} is beyond object size {object_size}"
             )
 
-        if self.offset is not None and self.offset >= object_size:
-            raise make_error("offset", self.offset)
-        if self.length is not None:
-            if self.length > object_size:
-                raise make_error("length", self.length)
-            offset = self.offset or 0
+        if self._offset is not None and self._offset >= object_size:
+            raise make_error("offset", self._offset)
+        if self._length is not None:
+            if self._length > object_size:
+                raise make_error("length", self._length)
+            offset = self._offset or 0
             if offset+self.length > object_size:
-                raise make_error("compose size", offset+self.length)
+                raise make_error("compose size", offset+self._length)
 
-    def build_headers(self, object_size: int, etag: str):
+    def build_headers(self, object_size, etag):
         """Build headers."""
         self._validate_size(object_size)
         self._object_size = object_size
         headers = self.gen_copy_headers()
-        headers["x-amz-copy-source-if-match"] = self.match_etag or etag
+        headers["x-amz-copy-source-if-match"] = self._match_etag or etag
         self._headers = headers
 
     @property
-    def object_size(self) -> Optional[int]:
+    def object_size(self):
         """Get object size."""
         if self._object_size is None:
             raise MinioException(
@@ -409,7 +449,7 @@ class ComposeSource(ObjectConditionalReadArgs):
         return self._object_size
 
     @property
-    def headers(self) -> dict[str, str]:
+    def headers(self):
         """Get headers."""
         if self._headers is None:
             raise MinioException(
@@ -419,39 +459,55 @@ class ComposeSource(ObjectConditionalReadArgs):
         return self._headers.copy()
 
     @classmethod
-    def of(cls: Type[F], src: ObjectConditionalReadArgs) -> F:
+    def of(cls, src):
         """Create ComposeSource from another source."""
         return cls(
-            bucket_name=src.bucket_name,
-            object_name=src.object_name,
-            region=src.region,
-            version_id=src.version_id,
-            ssec=src.ssec,
-            offset=src.offset,
-            length=src.length,
-            match_etag=src.match_etag,
-            not_match_etag=src.not_match_etag,
-            modified_since=src.modified_since,
-            unmodified_since=src.unmodified_since,
+            src.bucket_name, src.object_name, src.region, src.version_id,
+            src.ssec, src.offset, src.length, src.match_etag,
+            src.not_match_etag, src.modified_since, src.unmodified_since,
         )
 
 
-@dataclass(frozen=True)
 class SnowballObject:
     """A source object definition for upload_snowball_objects method."""
-    object_name: str
-    filename: Optional[str] = None
-    data: Optional[IO[bytes]] = None
-    length: Optional[int] = None
-    mod_time: Optional[datetime] = None
 
-    def __post_init__(self):
-        if not (self.filename is not None) ^ (self.data is not None):
+    def __init__(self, object_name, filename=None, data=None, length=None,
+                 mod_time=None):
+        self._object_name = object_name
+        if (filename is not None) ^ (data is not None):
+            self._filename = filename
+            self._data = data
+            self._length = length
+        else:
             raise ValueError("only one of filename or data must be provided")
-        if self.data is not None and self.length is None:
-            raise ValueError("length must be provided for data")
         if (
-                self.mod_time is not None and
-                not isinstance(self.mod_time, datetime)
+                mod_time is not None and
+                not isinstance(mod_time, datetime.datetime)
         ):
-            raise ValueError("mod_time must be datetime type")
+            raise ValueError("mod_time must be datetime.datetime type")
+        self._mod_time = mod_time
+
+    @property
+    def object_name(self):
+        """Get object name."""
+        return self._object_name
+
+    @property
+    def filename(self):
+        """Get filename."""
+        return self._filename
+
+    @property
+    def data(self):
+        """Get data."""
+        return self._data
+
+    @property
+    def length(self):
+        """Get length."""
+        return self._length
+
+    @property
+    def mod_time(self):
+        """Get modification time."""
+        return self._mod_time

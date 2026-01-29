@@ -14,41 +14,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# pylint: disable=too-many-branches
-
 """Credential providers."""
-
-from __future__ import annotations
 
 import configparser
 import ipaddress
 import json
 import os
-import re
 import socket
 import sys
 import time
-from abc import ABC, abstractmethod
+from abc import ABCMeta, abstractmethod
 from datetime import timedelta
 from pathlib import Path
-from typing import Callable, Optional, cast
-from urllib.parse import urlencode, urlsplit, urlunsplit
-from xml.etree import ElementTree as ET
+from urllib.parse import urlencode, urlsplit
+from xml.etree import ElementTree
 
 import certifi
-from urllib3.poolmanager import PoolManager
+import urllib3
 
-try:
-    from urllib3.response import BaseHTTPResponse  # type: ignore[attr-defined]
-except ImportError:
-    from urllib3.response import HTTPResponse as BaseHTTPResponse
-
-from urllib3.util import Retry, parse_url
-
-from minio.helpers import sha256_hash, url_replace
-from minio.signer import sign_v4_sts
-from minio.time import from_iso8601utc, to_amz_date, utcnow
-from minio.xml import find, findtext
+from ..helpers import sha256_hash
+from ..signer import sign_v4_sts
+from ..time import from_iso8601utc, to_amz_date, utcnow
+from ..xml import find, findtext
 
 from .credentials import Credentials
 
@@ -57,40 +44,29 @@ _MAX_DURATION_SECONDS = int(timedelta(days=7).total_seconds())
 _DEFAULT_DURATION_SECONDS = int(timedelta(hours=1).total_seconds())
 
 
-def _parse_credentials(data: str, name: str) -> Credentials:
+def _parse_credentials(data, name):
     """Parse data containing credentials XML."""
-    element = ET.fromstring(data)
-    element = cast(ET.Element, find(element, name, True))
-    element = cast(ET.Element, find(element, "Credentials", True))
+    element = ElementTree.fromstring(data)
+    element = find(element, name)
+    element = find(element, "Credentials")
     expiration = from_iso8601utc(findtext(element, "Expiration", True))
     return Credentials(
-        access_key=cast(str, findtext(element, "AccessKeyId", True)),
-        secret_key=cast(str, findtext(element, "SecretAccessKey", True)),
-        session_token=findtext(element, "SessionToken", True),
-        expiration=expiration,
+        findtext(element, "AccessKeyId", True),
+        findtext(element, "SecretAccessKey", True),
+        findtext(element, "SessionToken", True),
+        expiration,
     )
 
 
-def _urlopen(
-        http_client: PoolManager,
-        method: str,
-        url: str,
-        body: Optional[str | bytes] = None,
-        headers: Optional[dict[str, str | list[str] | tuple[str]]] = None,
-) -> BaseHTTPResponse:
+def _urlopen(http_client, method, url, body=None, headers=None):
     """Wrapper of urlopen() handles HTTP status code."""
     res = http_client.urlopen(method, url, body=body, headers=headers)
     if res.status not in [200, 204, 206]:
-        safe_url = re.sub(
-            r"LDAPPassword=([^&]+)", "LDAPPassword=*REDACTED*", url,
-        )
-        raise ValueError(
-            f"{safe_url} failed with HTTP status code {res.status}",
-        )
+        raise ValueError(f"{url} failed with HTTP status code {res.status}")
     return res
 
 
-def _user_home_dir() -> str:
+def _user_home_dir():
     """Return current user home folder."""
     return (
         os.environ.get("HOME") or
@@ -99,11 +75,12 @@ def _user_home_dir() -> str:
     )
 
 
-class Provider(ABC):  # pylint: disable=too-few-public-methods
+class Provider:  # pylint: disable=too-few-public-methods
     """Credential retriever."""
+    __metaclass__ = ABCMeta
 
     @abstractmethod
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials and its expiry if available."""
 
 
@@ -111,25 +88,16 @@ class AssumeRoleProvider(Provider):
     """Assume-role credential provider."""
 
     def __init__(
-            self,
-            *,
-            sts_endpoint: str,
-            access_key: str,
-            secret_key: str,
-            duration_seconds: int = 0,
-            policy: Optional[str] = None,
-            region: Optional[str] = None,
-            role_arn: Optional[str] = None,
-            role_session_name: Optional[str] = None,
-            external_id: Optional[str] = None,
-            http_client: Optional[PoolManager] = None,
+            self, sts_endpoint, access_key, secret_key, duration_seconds=0,
+            policy=None, region=None, role_arn=None, role_session_name=None,
+            external_id=None, http_client=None,
     ):
         self._sts_endpoint = sts_endpoint
         self._access_key = access_key
         self._secret_key = secret_key
         self._region = region or ""
-        self._http_client = http_client or PoolManager(
-            retries=Retry(
+        self._http_client = http_client or urllib3.PoolManager(
+            retries=urllib3.Retry(
                 total=5,
                 backoff_factor=0.2,
                 status_forcelist=[500, 502, 503, 504],
@@ -164,30 +132,27 @@ class AssumeRoleProvider(Provider):
                 (url.scheme == "http" and url.port == 80) or
                 (url.scheme == "https" and url.port == 443)
         ):
-            self._host = cast(str, url.hostname)
-        self._credentials: Optional[Credentials] = None
+            self._host = url.hostname
+        self._credentials = None
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials."""
         if self._credentials and not self._credentials.is_expired():
             return self._credentials
 
         utctime = utcnow()
         headers = sign_v4_sts(
-            method="POST",
-            url=self._url,
-            region=self._region,
-            headers={
+            "POST",
+            self._url,
+            self._region,
+            {
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Host": self._host,
                 "X-Amz-Date": to_amz_date(utctime),
             },
-            credentials=Credentials(
-                access_key=self._access_key,
-                secret_key=self._secret_key,
-            ),
-            content_sha256=self._content_sha256,
-            date=utctime,
+            Credentials(self._access_key, self._secret_key),
+            self._content_sha256,
+            utctime,
         )
 
         res = _urlopen(
@@ -208,12 +173,12 @@ class AssumeRoleProvider(Provider):
 class ChainedProvider(Provider):
     """Chained credential provider."""
 
-    def __init__(self, providers: list[Provider]):
+    def __init__(self, providers):
         self._providers = providers
-        self._provider: Optional[Provider] = None
-        self._credentials: Optional[Credentials] = None
+        self._provider = None
+        self._credentials = None
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials from one of available provider."""
         if self._credentials and not self._credentials.is_expired():
             return self._credentials
@@ -241,22 +206,16 @@ class ChainedProvider(Provider):
 class EnvAWSProvider(Provider):
     """Credential provider from AWS environment variables."""
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials."""
         return Credentials(
             access_key=(
-                cast(
-                    str,
-                    os.environ.get("AWS_ACCESS_KEY_ID") or
-                    os.environ.get("AWS_ACCESS_KEY"),
-                )
+                os.environ.get("AWS_ACCESS_KEY_ID") or
+                os.environ.get("AWS_ACCESS_KEY")
             ),
             secret_key=(
-                cast(
-                    str,
-                    os.environ.get("AWS_SECRET_ACCESS_KEY") or
-                    os.environ.get("AWS_SECRET_KEY"),
-                )
+                os.environ.get("AWS_SECRET_ACCESS_KEY") or
+                os.environ.get("AWS_SECRET_KEY")
             ),
             session_token=os.environ.get("AWS_SESSION_TOKEN"),
         )
@@ -265,22 +224,18 @@ class EnvAWSProvider(Provider):
 class EnvMinioProvider(Provider):
     """Credential provider from MinIO environment variables."""
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials."""
         return Credentials(
-            access_key=os.environ.get("MINIO_ACCESS_KEY") or "",
-            secret_key=os.environ.get("MINIO_SECRET_KEY") or "",
+            access_key=os.environ.get("MINIO_ACCESS_KEY"),
+            secret_key=os.environ.get("MINIO_SECRET_KEY"),
         )
 
 
 class AWSConfigProvider(Provider):
     """Credential provider from AWS credential file."""
 
-    def __init__(
-            self,
-            filename: Optional[str] = None,
-            profile: Optional[str] = None,
-    ):
+    def __init__(self, filename=None, profile=None):
         self._filename = (
             filename or
             os.environ.get("AWS_SHARED_CREDENTIALS_FILE") or
@@ -288,7 +243,7 @@ class AWSConfigProvider(Provider):
         )
         self._profile = profile or os.environ.get("AWS_PROFILE") or "default"
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials from AWS configuration file."""
         parser = configparser.ConfigParser()
         parser.read(self._filename)
@@ -330,11 +285,7 @@ class AWSConfigProvider(Provider):
 class MinioClientConfigProvider(Provider):
     """Credential provider from MinIO Client configuration file."""
 
-    def __init__(
-            self,
-            filename: Optional[str] = None,
-            alias: Optional[str] = None,
-    ):
+    def __init__(self, filename=None, alias=None):
         self._filename = (
             filename or
             os.path.join(
@@ -345,7 +296,7 @@ class MinioClientConfigProvider(Provider):
         )
         self._alias = alias or os.environ.get("MINIO_ALIAS") or "s3"
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credential value from MinIO client configuration file."""
         try:
             with open(self._filename, encoding="utf-8") as conf_file:
@@ -368,9 +319,9 @@ class MinioClientConfigProvider(Provider):
             ) from exc
 
 
-def _check_loopback_host(url: str):
+def _check_loopback_host(url):
     """Check whether host in url points only to localhost."""
-    host = cast(str, parse_url(url).host)
+    host = urllib3.util.parse_url(url).host
     try:
         addrs = set(info[4][0] for info in socket.getaddrinfo(host, None))
         for addr in addrs:
@@ -380,7 +331,7 @@ def _check_loopback_host(url: str):
         raise ValueError("Host " + host + " is not loopback address") from exc
 
 
-def _get_jwt_token(token_file: str) -> dict[str, str]:
+def _get_jwt_token(token_file):
     """Read and return content of token file. """
     try:
         with open(token_file, encoding="utf-8") as file:
@@ -392,62 +343,31 @@ def _get_jwt_token(token_file: str) -> dict[str, str]:
 class IamAwsProvider(Provider):
     """Credential provider using IAM roles for Amazon EC2/ECS."""
 
-    def __init__(
-            self,
-            *,
-            custom_endpoint: Optional[str] = None,
-            http_client: Optional[PoolManager] = None,
-            auth_token: Optional[str] = None,
-            relative_uri: Optional[str] = None,
-            full_uri: Optional[str] = None,
-            token_file: Optional[str] = None,
-            role_arn: Optional[str] = None,
-            role_session_name: Optional[str] = None,
-            region: Optional[str] = None,
-    ):
+    def __init__(self, custom_endpoint=None, http_client=None):
         self._custom_endpoint = custom_endpoint
-        self._http_client = http_client or PoolManager(
-            retries=Retry(
+        self._http_client = http_client or urllib3.PoolManager(
+            retries=urllib3.Retry(
                 total=5,
                 backoff_factor=0.2,
                 status_forcelist=[500, 502, 503, 504],
             ),
         )
-        self._token = (
-            os.environ.get("AWS_CONTAINER_AUTHORIZATION_TOKEN") or
-            auth_token
-        )
-        self._token_file = (
-            os.environ.get("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE") or
-            auth_token
-        )
-        self._identity_file = (
-            os.environ.get("AWS_WEB_IDENTITY_TOKEN_FILE") or token_file
-        )
-        self._aws_region = os.environ.get("AWS_REGION") or region
-        self._role_arn = os.environ.get("AWS_ROLE_ARN") or role_arn
-        self._role_session_name = (
-            os.environ.get("AWS_ROLE_SESSION_NAME") or role_session_name
-        )
-        self._relative_uri = (
-            os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") or
-            relative_uri
+        self._token_file = os.environ.get("AWS_WEB_IDENTITY_TOKEN_FILE")
+        self._aws_region = os.environ.get("AWS_REGION")
+        self._role_arn = os.environ.get("AWS_ROLE_ARN")
+        self._role_session_name = os.environ.get("AWS_ROLE_SESSION_NAME")
+        self._relative_uri = os.environ.get(
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
         )
         if self._relative_uri and not self._relative_uri.startswith("/"):
             self._relative_uri = "/" + self._relative_uri
-        self._full_uri = (
-            os.environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") or
-            full_uri
-        )
-        self._credentials: Optional[Credentials] = None
+        self._full_uri = os.environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI")
+        self._credentials = None
 
-    def fetch(
-        self,
-        url: str,
-        headers: Optional[dict[str, str | list[str] | tuple[str]]] = None,
-    ) -> Credentials:
-        """Fetch credentials from EC2/ECS."""
-        res = _urlopen(self._http_client, "GET", url, headers=headers)
+    def fetch(self, url):
+        """Fetch credentials from EC2/ECS. """
+
+        res = _urlopen(self._http_client, "GET", url)
         data = json.loads(res.data)
         if data.get("Code", "Success") != "Success":
             raise ValueError(
@@ -463,118 +383,77 @@ class IamAwsProvider(Provider):
             data["Expiration"],
         )
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials from WebIdentity/EC2/ECS."""
 
         if self._credentials and not self._credentials.is_expired():
             return self._credentials
 
         url = self._custom_endpoint
-        if self._identity_file:
+        if self._token_file:
             if not url:
                 url = "https://sts.amazonaws.com"
                 if self._aws_region:
                     url = f"https://sts.{self._aws_region}.amazonaws.com"
-                    if self._aws_region.startswith("cn-"):
-                        url += ".cn"
 
             provider = WebIdentityProvider(
-                jwt_provider_func=lambda: _get_jwt_token(
-                    cast(str, self._identity_file),
-                ),
-                sts_endpoint=url,
+                lambda: _get_jwt_token(self._token_file),
+                url,
                 role_arn=self._role_arn,
                 role_session_name=self._role_session_name,
                 http_client=self._http_client,
             )
             self._credentials = provider.retrieve()
-            return cast(Credentials, self._credentials)
+            return self._credentials
 
-        headers: Optional[dict[str, str | list[str] | tuple[str]]] = None
         if self._relative_uri:
             if not url:
                 url = "http://169.254.170.2" + self._relative_uri
-            headers = {"Authorization": self._token} if self._token else None
         elif self._full_uri:
-            token = self._token
-            if self._token_file:
+            if not url:
                 url = self._full_uri
-                with open(self._token_file, encoding="utf-8") as file:
-                    token = file.read()
-            else:
-                if not url:
-                    url = self._full_uri
-                    _check_loopback_host(url)
-            headers = {"Authorization": token} if token else None
+            _check_loopback_host(url)
         else:
             if not url:
-                url = "http://169.254.169.254"
+                url = (
+                    "http://169.254.169.254" +
+                    "/latest/meta-data/iam/security-credentials/"
+                )
 
-            # Get IMDS Token
-            res = _urlopen(
-                self._http_client,
-                "PUT",
-                url+"/latest/api/token",
-                headers={"X-aws-ec2-metadata-token-ttl-seconds": "21600"},
-            )
-            token = res.data.decode("utf-8")
-            headers = {"X-aws-ec2-metadata-token": token} if token else None
-
-            # Get role name
-            url = urlunsplit(
-                url_replace(
-                    url=urlsplit(url),
-                    path="/latest/meta-data/iam/security-credentials/",
-                ),
-            )
-            res = _urlopen(self._http_client, "GET", url, headers=headers)
+            res = _urlopen(self._http_client, "GET", url)
             role_names = res.data.decode("utf-8").split("\n")
             if not role_names:
                 raise ValueError(f"no IAM roles attached to EC2 service {url}")
-            url += role_names[0].strip("\r")
-        if not url:
-            raise ValueError("url is empty; this should not happen")
-        self._credentials = self.fetch(url, headers=headers)
+            url += "/" + role_names[0].strip("\r")
+
+        self._credentials = self.fetch(url)
         return self._credentials
 
 
 class LdapIdentityProvider(Provider):
     """Credential provider using AssumeRoleWithLDAPIdentity API."""
 
-    def __init__(  # pylint: disable=too-many-positional-arguments
-            self,
-            sts_endpoint: str,
-            ldap_username: str,
-            ldap_password: str,
-            duration_seconds: Optional[int] = None,
-            policy: Optional[str] = None,
-            token_revoke_type: Optional[str] = None,
-            http_client: Optional[PoolManager] = None,
+    def __init__(
+            self, sts_endpoint, ldap_username, ldap_password, http_client=None,
     ):
-        query_params = {
-            "Action": "AssumeRoleWithLDAPIdentity",
-            "Version": "2011-06-15",
-            "LDAPUsername": ldap_username,
-            "LDAPPassword": ldap_password,
-        }
-        if duration_seconds:
-            query_params["DurationSeconds"] = str(duration_seconds)
-        if policy:
-            query_params["Policy"] = policy
-        if token_revoke_type:
-            query_params["TokenRevokeType"] = token_revoke_type
-
-        self._sts_endpoint = sts_endpoint + "?" + urlencode(query_params)
-        self._http_client = http_client or PoolManager(
-            retries=Retry(
+        self._sts_endpoint = sts_endpoint + "?" + urlencode(
+            {
+                "Action": "AssumeRoleWithLDAPIdentity",
+                "Version": "2011-06-15",
+                "LDAPUsername": ldap_username,
+                "LDAPPassword": ldap_password,
+            },
+        )
+        self._http_client = http_client or urllib3.PoolManager(
+            retries=urllib3.Retry(
                 total=5,
                 backoff_factor=0.2,
                 status_forcelist=[500, 502, 503, 504],
             ),
         )
-        self._credentials: Optional[Credentials] = None
+        self._credentials = None
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials."""
 
         if self._credentials and not self._credentials.is_expired():
@@ -596,32 +475,22 @@ class LdapIdentityProvider(Provider):
 class StaticProvider(Provider):
     """Fixed credential provider."""
 
-    def __init__(
-            self,
-            access_key: str,
-            secret_key: str,
-            session_token: Optional[str] = None,
-    ):
+    def __init__(self, access_key, secret_key, session_token=None):
         self._credentials = Credentials(access_key, secret_key, session_token)
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Return passed credentials."""
         return self._credentials
 
 
-class WebIdentityClientGrantsProvider(Provider, ABC):
+class WebIdentityClientGrantsProvider(Provider):
     """Base class for WebIdentity and ClientGrants credentials provider."""
+    __metaclass__ = ABCMeta
 
     def __init__(
-            self,
-            *,
-            jwt_provider_func: Callable[[], dict[str, str]],
-            sts_endpoint: str,
-            duration_seconds: int = 0,
-            policy: Optional[str] = None,
-            role_arn: Optional[str] = None,
-            role_session_name: Optional[str] = None,
-            http_client: Optional[PoolManager] = None,
+            self, jwt_provider_func, sts_endpoint,
+            duration_seconds=0, policy=None, role_arn=None,
+            role_session_name=None, http_client=None,
     ):
         self._jwt_provider_func = jwt_provider_func
         self._sts_endpoint = sts_endpoint
@@ -629,20 +498,20 @@ class WebIdentityClientGrantsProvider(Provider, ABC):
         self._policy = policy
         self._role_arn = role_arn
         self._role_session_name = role_session_name
-        self._http_client = http_client or PoolManager(
-            retries=Retry(
+        self._http_client = http_client or urllib3.PoolManager(
+            retries=urllib3.Retry(
                 total=5,
                 backoff_factor=0.2,
                 status_forcelist=[500, 502, 503, 504],
             ),
         )
-        self._credentials: Optional[Credentials] = None
+        self._credentials = None
 
     @abstractmethod
-    def _is_web_identity(self) -> bool:
+    def _is_web_identity(self):
         """Check if derived class deal with WebIdentity."""
 
-    def _get_duration_seconds(self, expiry: int) -> int:
+    def _get_duration_seconds(self, expiry):
         """Get DurationSeconds optimal value."""
 
         if self._duration_seconds:
@@ -658,7 +527,7 @@ class WebIdentityClientGrantsProvider(Provider, ABC):
             _MIN_DURATION_SECONDS if expiry < _MIN_DURATION_SECONDS else expiry
         )
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials."""
 
         if self._credentials and not self._credentials.is_expired():
@@ -675,10 +544,9 @@ class WebIdentityClientGrantsProvider(Provider, ABC):
         if self._policy:
             query_params["Policy"] = self._policy
 
-        access_token = jwt.get("access_token") or jwt.get("id_token", "")
         if self._is_web_identity():
             query_params["Action"] = "AssumeRoleWithWebIdentity"
-            query_params["WebIdentityToken"] = access_token
+            query_params["WebIdentityToken"] = jwt.get("access_token")
             if self._role_arn:
                 query_params["RoleArn"] = self._role_arn
                 query_params["RoleSessionName"] = (
@@ -688,7 +556,7 @@ class WebIdentityClientGrantsProvider(Provider, ABC):
                 )
         else:
             query_params["Action"] = "AssumeRoleWithClientGrants"
-            query_params["Token"] = access_token
+            query_params["Token"] = jwt.get("access_token")
 
         url = self._sts_endpoint + "?" + urlencode(query_params)
         res = _urlopen(self._http_client, "POST", url)
@@ -709,30 +577,22 @@ class ClientGrantsProvider(WebIdentityClientGrantsProvider):
     """Credential provider using AssumeRoleWithClientGrants API."""
 
     def __init__(
-            self,
-            *,
-            jwt_provider_func: Callable[[], dict[str, str]],
-            sts_endpoint: str,
-            duration_seconds: int = 0,
-            policy: Optional[str] = None,
-            http_client: Optional[PoolManager] = None,
+            self, jwt_provider_func, sts_endpoint,
+            duration_seconds=0, policy=None, http_client=None,
     ):
         super().__init__(
-            jwt_provider_func=jwt_provider_func,
-            sts_endpoint=sts_endpoint,
-            duration_seconds=duration_seconds,
-            policy=policy,
+            jwt_provider_func, sts_endpoint, duration_seconds, policy,
             http_client=http_client,
         )
 
-    def _is_web_identity(self) -> bool:
+    def _is_web_identity(self):
         return False
 
 
 class WebIdentityProvider(WebIdentityClientGrantsProvider):
     """Credential provider using AssumeRoleWithWebIdentity API."""
 
-    def _is_web_identity(self) -> bool:
+    def _is_web_identity(self):
         return True
 
 
@@ -740,20 +600,16 @@ class CertificateIdentityProvider(Provider):
     """Credential provider using AssumeRoleWithCertificate API."""
 
     def __init__(
-            self,
-            *,
-            sts_endpoint: str,
-            cert_file: Optional[str] = None,
-            key_file: Optional[str] = None,
-            key_password: Optional[str] = None,
-            ca_certs: Optional[str] = None,
-            duration_seconds: int = 0,
-            http_client: Optional[PoolManager] = None,
+            self, sts_endpoint, cert_file=None, key_file=None,
+            key_password=None, ca_certs=None, duration_seconds=0,
+            http_client=None,
     ):
         if urlsplit(sts_endpoint).scheme != "https":
             raise ValueError("STS endpoint scheme must be HTTPS")
 
-        if not bool(http_client) != (cert_file and key_file):
+        if bool(http_client) != (cert_file and key_file):
+            pass
+        else:
             raise ValueError(
                 "either cert/key file or custom http_client must be provided",
             )
@@ -769,22 +625,22 @@ class CertificateIdentityProvider(Provider):
                 ),
             },
         )
-        self._http_client = http_client or PoolManager(
+        self._http_client = http_client or urllib3.PoolManager(
             maxsize=10,
             cert_file=cert_file,
             cert_reqs='CERT_REQUIRED',
             key_file=key_file,
             key_password=key_password,
             ca_certs=ca_certs or certifi.where(),
-            retries=Retry(
+            retries=urllib3.Retry(
                 total=5,
                 backoff_factor=0.2,
                 status_forcelist=[500, 502, 503, 504],
             ),
         )
-        self._credentials: Optional[Credentials] = None
+        self._credentials = None
 
-    def retrieve(self) -> Credentials:
+    def retrieve(self):
         """Retrieve credentials."""
 
         if self._credentials and not self._credentials.is_expired():

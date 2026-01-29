@@ -14,14 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# pylint: disable=too-many-lines,disable=too-many-branches,too-many-statements
 # pylint: disable=too-many-arguments
-# pylint: disable=too-many-branches
-# pylint: disable=too-many-function-args
-# pylint: disable=too-many-lines
-# pylint: disable=too-many-public-methods
-# pylint: disable=too-many-statements
-# pylint: disable=too-many-locals
-# pylint: disable=too-many-positional-arguments
 
 """
 Simple Storage Service (aka S3) client to perform bucket and object operations.
@@ -30,47 +24,36 @@ Simple Storage Service (aka S3) client to perform bucket and object operations.
 from __future__ import absolute_import, annotations
 
 import itertools
-import json
 import os
 import tarfile
-from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import timedelta
 from io import BytesIO
 from random import random
-from typing import (Any, BinaryIO, Iterator, Optional, TextIO, Tuple, Union,
-                    cast)
+from threading import Thread
+from typing import BinaryIO, TextIO
 from urllib.parse import urlunsplit
 from xml.etree import ElementTree as ET
 
 import certifi
 import urllib3
-from urllib3 import Retry
+from urllib3 import PoolManager
 from urllib3._collections import HTTPHeaderDict
 
-try:
-    from urllib3.response import BaseHTTPResponse  # type: ignore[attr-defined]
-except ImportError:
-    from urllib3.response import HTTPResponse as BaseHTTPResponse
-
-from urllib3.util import Timeout
-
-from . import time
-from .commonconfig import (COPY, REPLACE, ComposeSource, CopySource,
-                           SnowballObject, Tags)
-from .credentials import Credentials, StaticProvider
+from . import __title__, __version__, time
+from .commonconfig import COPY, REPLACE, ComposeSource, CopySource, Tags
+from .credentials import StaticProvider
 from .credentials.providers import Provider
-from .datatypes import (Bucket, CompleteMultipartUploadResult, EventIterable,
+from .datatypes import (CompleteMultipartUploadResult, EventIterable,
                         ListAllMyBucketsResult, ListMultipartUploadsResult,
                         ListPartsResult, Object, Part, PostPolicy,
                         parse_copy_object, parse_list_objects)
-from .deleteobjects import (DeleteError, DeleteObject, DeleteRequest,
-                            DeleteResult)
+from .deleteobjects import DeleteError, DeleteRequest, DeleteResult
 from .error import InvalidResponseError, S3Error, ServerError
 from .helpers import (_DEFAULT_USER_AGENT, MAX_MULTIPART_COUNT,
                       MAX_MULTIPART_OBJECT_SIZE, MAX_PART_SIZE, MIN_PART_SIZE,
-                      BaseURL, DictType, ObjectWriteResult, ProgressType,
-                      ThreadPool, check_bucket_name, check_object_name,
-                      check_sse, check_ssec, genheaders, get_part_info,
+                      BaseURL, ObjectWriteResult, ThreadPool,
+                      check_bucket_name, check_non_empty_string, check_sse,
+                      check_ssec, genheaders, get_part_info,
                       headers_to_strings, is_valid_policy_type, makedirs,
                       md5sum_hash, queryencode, read_part_data, sha256_hash)
 from .legalhold import LegalHold
@@ -88,7 +71,7 @@ from .versioningconfig import VersioningConfig
 from .xml import Element, SubElement, findtext, getbytes, marshal, unmarshal
 
 
-class Minio:
+class Minio:  # pylint: disable=too-many-public-methods
     """
     Simple Storage Service (aka S3) client to perform bucket and object
     operations.
@@ -114,7 +97,7 @@ class Minio:
 
         # Create client with access key and secret key with specific region.
         client = Minio(
-            "play.minio.io:9000",
+            "play.minio_api.io:9000",
             access_key="Q3AM3UQ867SPQQA43P2F",
             secret_key="zuf+tfteSlswRu7BJ86wekitnifILbZam1KYY3TG",
             region="my-region",
@@ -130,26 +113,30 @@ class Minio:
     _region_map: dict[str, str]
     _base_url: BaseURL
     _user_agent: str
-    _trace_stream: Optional[TextIO]
-    _provider: Optional[Provider]
-    _http: urllib3.PoolManager
+    _trace_stream: TextIO | None
+    _provider: Provider | None
+    _http: PoolManager
 
+    # pylint: disable=too-many-function-args
     def __init__(
-            self,
-            endpoint: str,
-            access_key: Optional[str] = None,
-            secret_key: Optional[str] = None,
-            session_token: Optional[str] = None,
-            secure: bool = True,
-            region: Optional[str] = None,
-            http_client: Optional[urllib3.PoolManager] = None,
-            credentials: Optional[Provider] = None,
-            cert_check: bool = True,
+        self,
+        endpoint: str,
+        access_key: str | None = None,
+        secret_key: str | None = None,
+        session_token: str | None = None,
+        secure: bool = True,
+        region: str | None = None,
+        http_client: urllib3.PoolManager | None = None,
+        credentials: Provider | None = None,
+        cert_check: bool = True
     ):
         # Validate http client has correct base class.
-        if http_client and not isinstance(http_client, urllib3.PoolManager):
+        if http_client and not isinstance(
+                http_client,
+                urllib3.poolmanager.PoolManager):
             raise ValueError(
-                "HTTP client should be instance of `urllib3.PoolManager`"
+                "HTTP client should be instance of "
+                "`urllib3.poolmanager.PoolManager`"
             )
 
         self._region_map = {}
@@ -160,19 +147,17 @@ class Minio:
         self._user_agent = _DEFAULT_USER_AGENT
         self._trace_stream = None
         if access_key:
-            if secret_key is None:
-                raise ValueError("secret key must be provided with access key")
             credentials = StaticProvider(access_key, secret_key, session_token)
         self._provider = credentials
 
         # Load CA certificates from SSL_CERT_FILE file if set
         timeout = timedelta(minutes=5).seconds
         self._http = http_client or urllib3.PoolManager(
-            timeout=Timeout(connect=timeout, read=timeout),
+            timeout=urllib3.util.Timeout(connect=timeout, read=timeout),
             maxsize=10,
             cert_reqs='CERT_REQUIRED' if cert_check else 'CERT_NONE',
             ca_certs=os.environ.get('SSL_CERT_FILE') or certifi.where(),
-            retries=Retry(
+            retries=urllib3.Retry(
                 total=5,
                 backoff_factor=0.2,
                 status_forcelist=[500, 502, 503, 504]
@@ -180,16 +165,11 @@ class Minio:
         )
 
     def __del__(self):
-        if hasattr(self, "_http"):  # Only required for unit test run
-            self._http.clear()
+        self._http.clear()
 
     def _handle_redirect_response(
-            self,
-            method: str,
-            response: BaseHTTPResponse,
-            bucket_name: Optional[str] = None,
-            retry: bool = False,
-    ) -> tuple[Optional[str], Optional[str]]:
+            self, method, bucket_name, response, retry=False,
+    ):
         """
         Handle redirect response indicates whether retry HEAD request
         on failure.
@@ -211,13 +191,7 @@ class Minio:
 
         return code, message
 
-    def _build_headers(
-            self,
-            host: str,
-            headers: Optional[DictType] = None,
-            body: Optional[bytes] = None,
-            creds: Optional[Credentials] = None,
-    ) -> tuple[DictType, datetime]:
+    def _build_headers(self, host, headers, body, creds):
         """Build headers with given parameters."""
         headers = headers or {}
         md5sum_added = headers.get("Content-MD5")
@@ -246,23 +220,23 @@ class Minio:
         headers["x-amz-date"] = time.to_amz_date(date)
         return headers, date
 
-    def _url_open(
+    def _url_open(  # pylint: disable=too-many-branches
             self,
-            method: str,
-            region: str,
-            bucket_name: Optional[str] = None,
-            object_name: Optional[str] = None,
-            body: Optional[bytes] = None,
-            headers: Optional[DictType] = None,
-            query_params: Optional[DictType] = None,
-            preload_content: bool = True,
-            no_body_trace: bool = False,
-    ) -> BaseHTTPResponse:
+            method,
+            region,
+            bucket_name=None,
+            object_name=None,
+            body=None,
+            headers=None,
+            query_params=None,
+            preload_content=True,
+            no_body_trace=False,
+    ):
         """Execute HTTP request."""
         creds = self._provider.retrieve() if self._provider else None
         url = self._base_url.build(
-            method=method,
-            region=region,
+            method,
+            region,
             bucket_name=bucket_name,
             object_name=object_name,
             query_params=query_params,
@@ -270,13 +244,13 @@ class Minio:
         headers, date = self._build_headers(url.netloc, headers, body, creds)
         if creds:
             headers = sign_v4_s3(
-                method=method,
-                url=url,
-                region=region,
-                headers=headers,
-                credentials=creds,
-                content_sha256=cast(str, headers.get("x-amz-content-sha256")),
-                date=date,
+                method,
+                url,
+                region,
+                headers,
+                creds,
+                headers.get("x-amz-content-sha256"),
+                date,
             )
 
         if self._trace_stream:
@@ -298,8 +272,7 @@ class Minio:
         http_headers = HTTPHeaderDict()
         for key, value in (headers or {}).items():
             if isinstance(value, (list, tuple)):
-                for val in value:
-                    http_headers.add(key, val)
+                _ = [http_headers.add(key, val) for val in value]
             else:
                 http_headers.add(key, value)
 
@@ -350,7 +323,7 @@ class Minio:
                 )
             raise InvalidResponseError(
                 response.status,
-                cast(str, response.headers.get("content-type")),
+                response.headers.get("content-type"),
                 response.data.decode() if response.data else None,
             )
 
@@ -370,13 +343,13 @@ class Minio:
 
         error_map = {
             301: lambda: self._handle_redirect_response(
-                method, response, bucket_name, True,
+                method, bucket_name, response, True,
             ),
             307: lambda: self._handle_redirect_response(
-                method, response, bucket_name, True,
+                method, bucket_name, response, True,
             ),
             400: lambda: self._handle_redirect_response(
-                method, response, bucket_name, True,
+                method, bucket_name, response, True,
             ),
             403: lambda: ("AccessDenied", "Access denied"),
             404: lambda: (
@@ -410,33 +383,32 @@ class Minio:
                     response.status,
                 )
             response_error = S3Error(
-                response=response,
-                code=cast(str, code),
-                message=cast(Union[str, None], message),
-                resource=url.path,
-                request_id=response.headers.get("x-amz-request-id"),
-                host_id=response.headers.get("x-amz-id-2"),
+                code,
+                message,
+                url.path,
+                response.headers.get("x-amz-request-id"),
+                response.headers.get("x-amz-id-2"),
+                response,
                 bucket_name=bucket_name,
                 object_name=object_name,
             )
 
         if response_error.code in ["NoSuchBucket", "RetryHead"]:
-            if bucket_name is not None:
-                self._region_map.pop(bucket_name, None)
+            self._region_map.pop(bucket_name, None)
 
         raise response_error
 
     def _execute(
             self,
-            method: str,
-            bucket_name: Optional[str] = None,
-            object_name: Optional[str] = None,
-            body: Optional[bytes] = None,
-            headers: Optional[DictType] = None,
-            query_params: Optional[DictType] = None,
-            preload_content: bool = True,
-            no_body_trace: bool = False,
-    ) -> BaseHTTPResponse:
+            method,
+            bucket_name=None,
+            object_name=None,
+            body=None,
+            headers=None,
+            query_params=None,
+            preload_content=True,
+            no_body_trace=False,
+    ):
         """Execute HTTP request."""
         region = self._get_region(bucket_name)
 
@@ -474,11 +446,11 @@ class Minio:
                 raise
 
             code, message = self._handle_redirect_response(
-                method, exc.response, bucket_name,
+                method, bucket_name, exc.response,
             )
-            raise exc.copy(cast(str, code), cast(str, message))
+            raise exc.copy(code, message)
 
-    def _get_region(self, bucket_name: Optional[str] = None) -> str:
+    def _get_region(self, bucket_name):
         """
         Return region of given bucket either from region cache or set in
         constructor.
@@ -513,7 +485,7 @@ class Minio:
         self._region_map[bucket_name] = region
         return region
 
-    def set_app_info(self, app_name: str, app_version: str):
+    def set_app_info(self, app_name, app_version):
         """
         Set your application name and version to user agent header.
 
@@ -527,7 +499,7 @@ class Minio:
             raise ValueError("Application name/version cannot be empty.")
         self._user_agent = f"{_DEFAULT_USER_AGENT} {app_name}/{app_version}"
 
-    def trace_on(self, stream: TextIO):
+    def trace_on(self, stream):
         """
         Enable http trace.
 
@@ -568,12 +540,7 @@ class Minio:
         """Disables virtual style endpoint."""
         self._base_url.virtual_style_flag = False
 
-    def select_object_content(
-            self,
-            bucket_name: str,
-            object_name: str,
-            request: SelectRequest,
-    ) -> SelectObjectReader:
+    def select_object_content(self, bucket_name, object_name, request):
         """
         Select content of an object by SQL expression.
 
@@ -598,7 +565,7 @@ class Minio:
                 print(result.stats())
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         if not isinstance(request, SelectRequest):
             raise ValueError("request must be SelectRequest type")
         body = marshal(request)
@@ -607,18 +574,13 @@ class Minio:
             bucket_name=bucket_name,
             object_name=object_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
+            headers={"Content-MD5": md5sum_hash(body)},
             query_params={"select": "", "select-type": "2"},
             preload_content=False,
         )
         return SelectObjectReader(response)
 
-    def make_bucket(
-            self,
-            bucket_name: str,
-            location: Optional[str] = None,
-            object_lock: bool = False,
-    ):
+    def make_bucket(self, bucket_name, location=None, object_lock=False):
         """
         Create a bucket with region and object lock.
 
@@ -647,7 +609,7 @@ class Minio:
                     f"but passed {location}"
                 )
         location = self._base_url.region or location or "us-east-1"
-        headers: Optional[DictType] = (
+        headers = (
             {"x-amz-bucket-object-lock-enabled": "true"}
             if object_lock else None
         )
@@ -666,7 +628,7 @@ class Minio:
         )
         self._region_map[bucket_name] = location
 
-    def list_buckets(self) -> list[Bucket]:
+    def list_buckets(self):
         """
         List information of all accessible buckets.
 
@@ -682,7 +644,7 @@ class Minio:
         result = unmarshal(ListAllMyBucketsResult, response.data.decode())
         return result.buckets
 
-    def bucket_exists(self, bucket_name: str) -> bool:
+    def bucket_exists(self, bucket_name):
         """
         Check if a bucket exists.
 
@@ -704,7 +666,7 @@ class Minio:
                 raise
         return False
 
-    def remove_bucket(self, bucket_name: str):
+    def remove_bucket(self, bucket_name):
         """
         Remove an empty bucket.
 
@@ -717,7 +679,7 @@ class Minio:
         self._execute("DELETE", bucket_name)
         self._region_map.pop(bucket_name, None)
 
-    def get_bucket_policy(self, bucket_name: str) -> str:
+    def get_bucket_policy(self, bucket_name):
         """
         Get bucket policy configuration of a bucket.
 
@@ -733,7 +695,7 @@ class Minio:
         )
         return response.data.decode()
 
-    def delete_bucket_policy(self, bucket_name: str):
+    def delete_bucket_policy(self, bucket_name):
         """
         Delete bucket policy configuration of a bucket.
 
@@ -745,7 +707,7 @@ class Minio:
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
         self._execute("DELETE", bucket_name, query_params={"policy": ""})
 
-    def set_bucket_policy(self, bucket_name: str, policy: str | bytes):
+    def set_bucket_policy(self, bucket_name, policy):
         """
         Set bucket policy configuration to a bucket.
 
@@ -760,12 +722,12 @@ class Minio:
         self._execute(
             "PUT",
             bucket_name,
-            body=policy if isinstance(policy, bytes) else policy.encode(),
-            headers={"Content-MD5": cast(str, md5sum_hash(policy))},
+            body=policy,
+            headers={"Content-MD5": md5sum_hash(policy)},
             query_params={"policy": ""},
         )
 
-    def get_bucket_notification(self, bucket_name: str) -> NotificationConfig:
+    def get_bucket_notification(self, bucket_name):
         """
         Get notification configuration of a bucket.
 
@@ -781,11 +743,7 @@ class Minio:
         )
         return unmarshal(NotificationConfig, response.data.decode())
 
-    def set_bucket_notification(
-            self,
-            bucket_name: str,
-            config: NotificationConfig,
-    ):
+    def set_bucket_notification(self, bucket_name, config):
         """
         Set notification configuration of a bucket.
 
@@ -813,11 +771,11 @@ class Minio:
             "PUT",
             bucket_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
+            headers={"Content-MD5": md5sum_hash(body)},
             query_params={"notification": ""},
         )
 
-    def delete_bucket_notification(self, bucket_name: str):
+    def delete_bucket_notification(self, bucket_name):
         """
         Delete notification configuration of a bucket. On success, S3 service
         stops notification of events previously set of the bucket.
@@ -829,7 +787,7 @@ class Minio:
         """
         self.set_bucket_notification(bucket_name, NotificationConfig())
 
-    def set_bucket_encryption(self, bucket_name: str, config: SSEConfig):
+    def set_bucket_encryption(self, bucket_name, config):
         """
         Set encryption configuration of a bucket.
 
@@ -849,11 +807,11 @@ class Minio:
             "PUT",
             bucket_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
+            headers={"Content-MD5": md5sum_hash(body)},
             query_params={"encryption": ""},
         )
 
-    def get_bucket_encryption(self, bucket_name: str) -> Optional[SSEConfig]:
+    def get_bucket_encryption(self, bucket_name):
         """
         Get encryption configuration of a bucket.
 
@@ -876,7 +834,7 @@ class Minio:
                 raise
         return None
 
-    def delete_bucket_encryption(self, bucket_name: str):
+    def delete_bucket_encryption(self, bucket_name):
         """
         Delete encryption configuration of a bucket.
 
@@ -896,15 +854,10 @@ class Minio:
             if exc.code != "ServerSideEncryptionConfigurationNotFoundError":
                 raise
 
-    def listen_bucket_notification(
-            self,
-            bucket_name: str,
-            prefix: str = "",
-            suffix: str = "",
-            events: tuple[str, ...] = ('s3:ObjectCreated:*',
-                                       's3:ObjectRemoved:*',
-                                       's3:ObjectAccessed:*'),
-    ) -> EventIterable:
+    def listen_bucket_notification(self, bucket_name, prefix='', suffix='',
+                                   events=('s3:ObjectCreated:*',
+                                           's3:ObjectRemoved:*',
+                                           's3:ObjectAccessed:*')):
         """
         Listen events of object prefix and suffix of a bucket. Caller should
         iterate returned iterator to read new events.
@@ -937,17 +890,13 @@ class Minio:
                 query_params={
                     "prefix": prefix or "",
                     "suffix": suffix or "",
-                    "events": cast(Tuple[str], events),
+                    "events": events,
                 },
                 preload_content=False,
             ),
         )
 
-    def set_bucket_versioning(
-            self,
-            bucket_name: str,
-            config: VersioningConfig,
-    ):
+    def set_bucket_versioning(self, bucket_name, config):
         """
         Set versioning configuration to a bucket.
 
@@ -967,11 +916,11 @@ class Minio:
             "PUT",
             bucket_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
+            headers={"Content-MD5": md5sum_hash(body)},
             query_params={"versioning": ""},
         )
 
-    def get_bucket_versioning(self, bucket_name: str) -> VersioningConfig:
+    def get_bucket_versioning(self, bucket_name):
         """
         Get versioning configuration of a bucket.
 
@@ -990,21 +939,11 @@ class Minio:
         )
         return unmarshal(VersioningConfig, response.data.decode())
 
-    def fput_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            file_path: str,
-            content_type: str = "application/octet-stream",
-            metadata: Optional[DictType] = None,
-            sse: Optional[Sse] = None,
-            progress: Optional[ProgressType] = None,
-            part_size: int = 0,
-            num_parallel_uploads: int = 3,
-            tags: Optional[Tags] = None,
-            retention: Optional[Retention] = None,
-            legal_hold: bool = False,
-    ) -> ObjectWriteResult:
+    def fput_object(self, bucket_name, object_name, file_path,
+                    content_type="application/octet-stream",
+                    metadata=None, sse=None, progress=None,
+                    part_size=0, num_parallel_uploads=3,
+                    tags=None, retention=None, legal_hold=False):
         """
         Uploads data from a file to an object in a bucket.
 
@@ -1052,33 +991,16 @@ class Minio:
         file_size = os.stat(file_path).st_size
         with open(file_path, "rb") as file_data:
             return self.put_object(
-                bucket_name,
-                object_name,
-                file_data,
-                file_size,
+                bucket_name, object_name, file_data, file_size,
                 content_type=content_type,
-                metadata=cast(Union[DictType, None], metadata),
-                sse=sse,
-                progress=progress,
-                part_size=part_size,
-                num_parallel_uploads=num_parallel_uploads,
-                tags=tags,
-                retention=retention,
-                legal_hold=legal_hold,
+                metadata=metadata, sse=sse, progress=progress,
+                part_size=part_size, num_parallel_uploads=num_parallel_uploads,
+                tags=tags, retention=retention, legal_hold=legal_hold,
             )
 
-    def fget_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            file_path: str,
-            request_headers: Optional[DictType] = None,
-            ssec: Optional[SseCustomerKey] = None,
-            version_id: Optional[str] = None,
-            extra_query_params: Optional[DictType] = None,
-            tmp_file_path: Optional[str] = None,
-            progress: Optional[ProgressType] = None,
-    ):
+    def fget_object(self, bucket_name, object_name, file_path,
+                    request_headers=None, ssec=None, version_id=None,
+                    extra_query_params=None, tmp_file_path=None, progress=None):
         """
         Downloads data of an object to file.
 
@@ -1111,7 +1033,9 @@ class Minio:
             )
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
+        if progress and not isinstance(progress, Thread):
+            raise TypeError("progress object must be instance of Thread")
 
         if os.path.isdir(file_path):
             raise ValueError(f"file {file_path} is a directory")
@@ -1124,13 +1048,11 @@ class Minio:
             object_name,
             ssec,
             version_id=version_id,
-            extra_headers=request_headers,
         )
 
-        etag = queryencode(cast(str, stat.etag))
-        # Write to a temporary file "file_path.part.minio" before saving.
+        # Write to a temporary file "file_path.part.minio_api" before saving.
         tmp_file_path = (
-            tmp_file_path or f"{file_path}.{etag}.part.minio"
+            tmp_file_path or f"{file_path}.{queryencode(stat.etag)}.part.minio_api"
         )
 
         response = None
@@ -1150,7 +1072,7 @@ class Minio:
                 progress.set_meta(object_name=object_name, total_length=length)
 
             with open(tmp_file_path, "wb") as tmp_file:
-                for data in response.stream(amt=1024 * 1024):
+                for data in response.stream(amt=1024*1024):
                     size = tmp_file.write(data)
                     if progress:
                         progress.update(size)
@@ -1164,16 +1086,16 @@ class Minio:
                 response.release_conn()
 
     def get_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            offset: int = 0,
-            length: int = 0,
-            request_headers: Optional[DictType] = None,
-            ssec: Optional[SseCustomerKey] = None,
-            version_id: Optional[str] = None,
-            extra_query_params: Optional[DictType] = None,
-    ) -> BaseHTTPResponse:
+        self,
+        bucket_name: str,
+        object_name: str,
+        offset: int = 0,
+        length: int = 0,
+        request_headers: dict[str, str] | None = None,
+        ssec: SseCustomerKey | None = None,
+        version_id: str | None = None,
+        extra_query_params: dict[str, str] | None = None
+    ) -> urllib3.BaseHTTPResponse:
         """
         Get data of an object. Returned response should be closed after use to
         release network resources. To reuse the connection, it's required to
@@ -1188,21 +1110,18 @@ class Minio:
         :param ssec: Server-side encryption customer key.
         :param version_id: Version-ID of the object.
         :param extra_query_params: Extra query parameters for advanced usage.
-        :return: :class:`urllib3.response.BaseHTTPResponse` object.
+        :return: :class:`urllib3.response.HTTPResponse` object.
 
         Example::
             # Get data of an object.
-            response = None
             try:
                 response = client.get_object("my-bucket", "my-object")
                 # Read data from response.
             finally:
-                if response:
-                    response.close()
-                    response.release_conn()
+                response.close()
+                response.release_conn()
 
             # Get data of an object of version-ID.
-            response = None
             try:
                 response = client.get_object(
                     "my-bucket", "my-object",
@@ -1210,24 +1129,20 @@ class Minio:
                 )
                 # Read data from response.
             finally:
-                if response:
-                    response.close()
-                    response.release_conn()
+                response.close()
+                response.release_conn()
 
             # Get data of an object from offset and length.
-            response = None
             try:
                 response = client.get_object(
                     "my-bucket", "my-object", offset=512, length=1024,
                 )
                 # Read data from response.
             finally:
-                if response:
-                    response.close()
-                    response.release_conn()
+                response.close()
+                response.release_conn()
 
             # Get data of an SSE-C encrypted object.
-            response = None
             try:
                 response = client.get_object(
                     "my-bucket", "my-object",
@@ -1235,15 +1150,14 @@ class Minio:
                 )
                 # Read data from response.
             finally:
-                if response:
-                    response.close()
-                    response.release_conn()
+                response.close()
+                response.release_conn()
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         check_ssec(ssec)
 
-        headers = cast(DictType, ssec.headers() if ssec else {})
+        headers = ssec.headers() if ssec else {}
         headers.update(request_headers or {})
 
         if offset or length:
@@ -1258,88 +1172,15 @@ class Minio:
             "GET",
             bucket_name,
             object_name,
-            headers=cast(DictType, headers),
+            headers=headers,
             query_params=extra_query_params,
             preload_content=False,
         )
 
-    def prompt_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            prompt: str,
-            lambda_arn: Optional[str] = None,
-            request_headers: Optional[DictType] = None,
-            ssec: Optional[SseCustomerKey] = None,
-            version_id: Optional[str] = None,
-            **kwargs: Optional[Any],
-    ) -> BaseHTTPResponse:
-        """
-        Prompt an object using natural language.
-
-        :param bucket_name: Name of the bucket.
-        :param object_name: Object name in the bucket.
-        :param prompt: Prompt the Object to interact with the AI model.
-                                request.
-        :param lambda_arn: Lambda ARN to use for prompt.
-        :param request_headers: Any additional headers to be added with POST
-        :param ssec: Server-side encryption customer key.
-        :param version_id: Version-ID of the object.
-        :param kwargs: Extra parameters for advanced usage.
-        :return: :class:`urllib3.response.BaseHTTPResponse` object.
-
-        Example::
-            # prompt an object.
-            response = None
-            try:
-                response = client.get_object(
-                "my-bucket", "my-object",
-                "Describe the object for me")
-                # Read data from response.
-            finally:
-                if response:
-                    response.close()
-                    response.release_conn()
-        """
-        check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
-        check_ssec(ssec)
-
-        headers = cast(DictType, ssec.headers() if ssec else {})
-        headers.update(request_headers or {})
-
-        extra_query_params = {"lambdaArn": lambda_arn or ""}
-
-        if version_id:
-            extra_query_params["versionId"] = version_id
-
-        prompt_body = kwargs
-        prompt_body["prompt"] = prompt
-
-        body = json.dumps(prompt_body)
-        return self._execute(
-            "POST",
-            bucket_name,
-            object_name,
-            headers=cast(DictType, headers),
-            query_params=cast(DictType, extra_query_params),
-            body=body.encode(),
-            preload_content=False,
-        )
-
-    def copy_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            source: CopySource,
-            sse: Optional[Sse] = None,
-            metadata: Optional[DictType] = None,
-            tags: Optional[Tags] = None,
-            retention: Optional[Retention] = None,
-            legal_hold: bool = False,
-            metadata_directive: Optional[str] = None,
-            tagging_directive: Optional[str] = None,
-    ) -> ObjectWriteResult:
+    def copy_object(self, bucket_name, object_name, source,
+                    sse=None, metadata=None, tags=None, retention=None,
+                    legal_hold=False, metadata_directive=None,
+                    tagging_directive=None):
         """
         Create an object by server-side copying data from another object.
         In this API maximum supported source object size is 5GiB.
@@ -1392,7 +1233,7 @@ class Minio:
             print(result.object_name, result.version_id)
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         if not isinstance(source, CopySource):
             raise ValueError("source must be CopySource type")
         check_sse(sse)
@@ -1419,7 +1260,7 @@ class Minio:
                 version_id=source.version_id,
                 ssec=source.ssec,
             )
-            size = cast(int, stat.size)
+            size = stat.size
 
         if (
                 source.offset is not None or
@@ -1437,18 +1278,12 @@ class Minio:
                     "object size greater than 5 GiB"
                 )
             return self.compose_object(
-                bucket_name, object_name, [ComposeSource.of(source)],
+                bucket_name, object_name, ComposeSource.of(source),
                 sse=sse, metadata=metadata, tags=tags, retention=retention,
                 legal_hold=legal_hold,
             )
 
-        headers = genheaders(
-            metadata,
-            sse,
-            tags,
-            retention,
-            legal_hold,
-        )
+        headers = genheaders(metadata, sse, tags, retention, legal_hold)
         if metadata_directive:
             headers["x-amz-metadata-directive"] = metadata_directive
         if tagging_directive:
@@ -1470,7 +1305,7 @@ class Minio:
             last_modified=last_modified,
         )
 
-    def _calc_part_count(self, sources: list[ComposeSource]) -> int:
+    def _calc_part_count(self, sources):
         """Calculate part count."""
         object_size = 0
         part_count = 0
@@ -1483,8 +1318,8 @@ class Minio:
                 version_id=src.version_id,
                 ssec=src.ssec,
             )
-            src.build_headers(cast(int, stat.size), cast(str, stat.etag))
-            size = cast(int, stat.size)
+            src.build_headers(stat.size, stat.etag)
+            size = stat.size
             if src.length is not None:
                 size = src.length
             elif src.offset is not None:
@@ -1535,38 +1370,27 @@ class Minio:
             )
         return part_count
 
-    def _upload_part_copy(
-            self,
-            bucket_name: str,
-            object_name: str,
-            upload_id: str,
-            part_number: int,
-            headers: DictType,
-    ) -> tuple[str, Optional[datetime]]:
+    def _upload_part_copy(self, bucket_name, object_name, upload_id,
+                          part_number, headers):
         """Execute UploadPartCopy S3 API."""
+        query_params = {
+            "partNumber": str(part_number),
+            "uploadId": upload_id,
+        }
         response = self._execute(
             "PUT",
             bucket_name,
             object_name,
             headers=headers,
-            query_params={
-                "partNumber": str(part_number),
-                "uploadId": upload_id,
-            },
+            query_params=query_params,
         )
         return parse_copy_object(response)
 
-    def compose_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            sources: list[ComposeSource],
-            sse: Optional[Sse] = None,
-            metadata: Optional[DictType] = None,
-            tags: Optional[Tags] = None,
-            retention: Optional[Retention] = None,
-            legal_hold: bool = False,
-    ) -> ObjectWriteResult:
+    def compose_object(  # pylint: disable=too-many-branches
+            self, bucket_name, object_name, sources,
+            sse=None, metadata=None, tags=None, retention=None,
+            legal_hold=False,
+    ):
         """
         Create an object by combining data from different source objects using
         server-side copy.
@@ -1612,7 +1436,7 @@ class Minio:
             print(result.object_name, result.version_id)
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         if not isinstance(sources, (list, tuple)) or not sources:
             raise ValueError("sources must be non-empty list or tuple type")
         i = 0
@@ -1649,23 +1473,23 @@ class Minio:
             part_number = 0
             total_parts = []
             for src in sources:
-                size = cast(int, src.object_size)
+                size = src.object_size
                 if src.length is not None:
                     size = src.length
                 elif src.offset is not None:
                     size -= src.offset
                 offset = src.offset or 0
-                headers = cast(DictType, src.headers)
+                headers = src.headers
                 headers.update(ssec_headers)
                 if size <= MAX_PART_SIZE:
                     part_number += 1
                     if src.length is not None:
                         headers["x-amz-copy-source-range"] = (
-                            f"bytes={offset}-{offset + src.length - 1}"
+                            f"bytes={offset}-{offset+src.length-1}"
                         )
                     elif src.offset is not None:
                         headers["x-amz-copy-source-range"] = (
-                            f"bytes={offset}-{offset + size - 1}"
+                            f"bytes={offset}-{offset+size-1}"
                         )
                     etag, _ = self._upload_part_copy(
                         bucket_name,
@@ -1678,11 +1502,13 @@ class Minio:
                     continue
                 while size > 0:
                     part_number += 1
-                    length = size if size < MAX_PART_SIZE else MAX_PART_SIZE
-                    end_bytes = offset + length - 1
+                    start_bytes = offset
+                    end_bytes = start_bytes + MAX_PART_SIZE
+                    if size < MAX_PART_SIZE:
+                        end_bytes = start_bytes + size
                     headers_copy = headers.copy()
                     headers_copy["x-amz-copy-source-range"] = (
-                        f"bytes={offset}-{end_bytes}"
+                        f"bytes={start_bytes}-{end_bytes}"
                     )
                     etag, _ = self._upload_part_copy(
                         bucket_name,
@@ -1692,15 +1518,14 @@ class Minio:
                         headers_copy,
                     )
                     total_parts.append(Part(part_number, etag))
-                    offset += length
-                    size -= length
+                    offset = start_bytes
+                    size -= end_bytes - start_bytes
             result = self._complete_multipart_upload(
                 bucket_name, object_name, upload_id, total_parts,
-                sse if isinstance(sse, SseCustomerKey) else None,
             )
             return ObjectWriteResult(
-                cast(str, result.bucket_name),
-                cast(str, result.object_name),
+                result.bucket_name,
+                result.object_name,
                 result.version_id,
                 result.etag,
                 result.http_headers,
@@ -1713,12 +1538,7 @@ class Minio:
                 )
             raise exc
 
-    def _abort_multipart_upload(
-            self,
-            bucket_name: str,
-            object_name: str,
-            upload_id: str,
-    ):
+    def _abort_multipart_upload(self, bucket_name, object_name, upload_id):
         """Execute AbortMultipartUpload S3 API."""
         self._execute(
             "DELETE",
@@ -1728,13 +1548,8 @@ class Minio:
         )
 
     def _complete_multipart_upload(
-            self,
-            bucket_name: str,
-            object_name: str,
-            upload_id: str,
-            parts: list[Part],
-            ssec: Optional[SseCustomerKey] = None,
-    ) -> CompleteMultipartUploadResult:
+            self, bucket_name, object_name, upload_id, parts,
+    ):
         """Execute CompleteMultipartUpload S3 API."""
         element = Element("CompleteMultipartUpload")
         for part in parts:
@@ -1742,28 +1557,20 @@ class Minio:
             SubElement(tag, "PartNumber", str(part.part_number))
             SubElement(tag, "ETag", '"' + part.etag + '"')
         body = getbytes(element)
-        headers: DictType = {
-            "Content-Type": 'application/xml',
-            "Content-MD5": cast(str, md5sum_hash(body)),
-        }
-        if ssec:
-            headers.update(ssec.headers())
         response = self._execute(
             "POST",
             bucket_name,
             object_name,
             body=body,
-            headers=headers,
+            headers={
+                "Content-Type": 'application/xml',
+                "Content-MD5": md5sum_hash(body),
+            },
             query_params={'uploadId': upload_id},
         )
         return CompleteMultipartUploadResult(response)
 
-    def _create_multipart_upload(
-            self,
-            bucket_name: str,
-            object_name: str,
-            headers: DictType,
-    ) -> str:
+    def _create_multipart_upload(self, bucket_name, object_name, headers):
         """Execute CreateMultipartUpload S3 API."""
         if not headers.get("Content-Type"):
             headers["Content-Type"] = "application/octet-stream"
@@ -1775,16 +1582,10 @@ class Minio:
             query_params={"uploads": ""},
         )
         element = ET.fromstring(response.data.decode())
-        return cast(str, findtext(element, "UploadId", True))
+        return findtext(element, "UploadId")
 
-    def _put_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            data: bytes,
-            headers: Optional[DictType] = None,
-            query_params: Optional[DictType] = None,
-    ) -> ObjectWriteResult:
+    def _put_object(self, bucket_name, object_name, data, headers,
+                    query_params=None):
         """Execute PutObject S3 API."""
         response = self._execute(
             "PUT",
@@ -1799,52 +1600,41 @@ class Minio:
             bucket_name,
             object_name,
             response.headers.get("x-amz-version-id"),
-            response.headers.get("etag", "").replace('"', ""),
+            response.headers.get("etag").replace('"', ""),
             response.headers,
         )
 
-    def _upload_part(
-            self,
-            bucket_name: str,
-            object_name: str,
-            data: bytes,
-            headers: Optional[DictType],
-            upload_id: str,
-            part_number: int,
-    ) -> str:
+    def _upload_part(self, bucket_name, object_name, data, headers,
+                     upload_id, part_number):
         """Execute UploadPart S3 API."""
+        query_params = {
+            "partNumber": str(part_number),
+            "uploadId": upload_id,
+        }
         result = self._put_object(
-            bucket_name,
-            object_name,
-            data,
-            headers,
-            query_params={
-                "partNumber": str(part_number),
-                "uploadId": upload_id,
-            },
+            bucket_name, object_name, data, headers, query_params=query_params,
         )
-        return cast(str, result.etag)
+        return result.etag
 
     def _upload_part_task(self, args):
         """Upload_part task for ThreadPool."""
         return args[5], self._upload_part(*args)
 
     def put_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            data: BinaryIO,
-            length: int,
-            content_type: str = "application/octet-stream",
-            metadata: Optional[DictType] = None,
-            sse: Optional[Sse] = None,
-            progress: Optional[ProgressType] = None,
-            part_size: int = 0,
-            num_parallel_uploads: int = 3,
-            tags: Optional[Tags] = None,
-            retention: Optional[Retention] = None,
-            legal_hold: bool = False,
-            write_offset: Optional[int] = None,
+        self,
+        bucket_name: str,
+        object_name: str,
+        data: BinaryIO,
+        length: int,
+        content_type: str = "application/octet-stream",
+        metadata: dict[str, str] | None = None,
+        sse: Sse | None = None,
+        progress: Thread | None = None,
+        part_size: int = 0,
+        num_parallel_uploads: int = 3,
+        tags: Tags | None = None,
+        retention: Retention | None = None,
+        legal_hold: bool = False
     ) -> ObjectWriteResult:
         """
         Uploads data from a stream to an object in a bucket.
@@ -1863,7 +1653,6 @@ class Minio:
         :param tags: :class:`Tags` for the object.
         :param retention: :class:`Retention` configuration object.
         :param legal_hold: Flag to set legal hold for the object.
-        :param write_offset: Offset byte for appending data to existing object.
         :return: :class:`ObjectWriteResult` object.
 
         Example::
@@ -1892,7 +1681,7 @@ class Minio:
             )
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         check_sse(sse)
         if tags is not None and not isinstance(tags, Tags):
             raise ValueError("tags must be Tags type")
@@ -1900,21 +1689,15 @@ class Minio:
             raise ValueError("retention must be Retention type")
         if not callable(getattr(data, "read")):
             raise ValueError("input data must have callable read()")
-        if write_offset is not None:
-            if write_offset < 0:
-                raise ValueError("write offset should not be negative")
-            if length < 0:
-                raise ValueError("length must be provided for write offset")
-            part_size = length if length > MIN_PART_SIZE else MIN_PART_SIZE
         part_size, part_count = get_part_info(length, part_size)
         if progress:
+            if not isinstance(progress, Thread):
+                raise TypeError("progress object must be instance of Thread")
             # Set progress bar length and object name before upload
             progress.set_meta(object_name=object_name, total_length=length)
 
         headers = genheaders(metadata, sse, tags, retention, legal_hold)
         headers["Content-Type"] = content_type or "application/octet-stream"
-        if write_offset:
-            headers["x-amz-write-offset-bytes"] = str(write_offset)
 
         object_size = length
         uploaded_size = 0
@@ -1922,8 +1705,8 @@ class Minio:
         one_byte = b""
         stop = False
         upload_id = None
-        parts: list[Part] = []
-        pool: Optional[ThreadPool] = None
+        parts = []
+        pool = None
 
         try:
             while not stop:
@@ -1970,42 +1753,33 @@ class Minio:
                         pool.start_parallel()
 
                 args = (
-                    bucket_name,
-                    object_name,
-                    part_data,
-                    (
-                        cast(DictType, sse.headers())
-                        if isinstance(sse, SseCustomerKey) else None
-                    ),
-                    upload_id,
-                    part_number,
+                    bucket_name, object_name, part_data,
+                    sse.headers() if isinstance(sse, SseCustomerKey) else None,
+                    upload_id, part_number,
                 )
                 if num_parallel_uploads > 1:
-                    cast(ThreadPool, pool).add_task(
-                        self._upload_part_task, args,
-                    )
+                    pool.add_task(self._upload_part_task, args)
                 else:
                     etag = self._upload_part(*args)
                     parts.append(Part(part_number, etag))
 
             if pool:
                 result = pool.result()
-                parts = [Part(0, "")] * part_count
+                parts = [None] * part_count
                 while not result.empty():
                     part_number, etag = result.get()
-                    parts[part_number - 1] = Part(part_number, etag)
+                    parts[part_number-1] = Part(part_number, etag)
 
-            upload_result = self._complete_multipart_upload(
-                bucket_name, object_name, cast(str, upload_id), parts,
-                sse if isinstance(sse, SseCustomerKey) else None,
+            result = self._complete_multipart_upload(
+                bucket_name, object_name, upload_id, parts,
             )
             return ObjectWriteResult(
-                cast(str, upload_result.bucket_name),
-                cast(str, upload_result.object_name),
-                upload_result.version_id,
-                upload_result.etag,
-                upload_result.http_headers,
-                location=upload_result.location,
+                result.bucket_name,
+                result.object_name,
+                result.version_id,
+                result.etag,
+                result.http_headers,
+                location=result.location,
             )
         except Exception as exc:
             if upload_id:
@@ -2014,138 +1788,10 @@ class Minio:
                 )
             raise exc
 
-    def append_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            data: BinaryIO,
-            length: int,
-            chunk_size: Optional[int] = None,
-            progress: Optional[ProgressType] = None,
-            extra_headers: Optional[DictType] = None,
-    ) -> ObjectWriteResult:
-        """
-        Appends from a stream to existing object in a bucket.
-
-        :param bucket_name: Name of the bucket.
-        :param object_name: Object name in the bucket.
-        :param data: An object having callable read() returning bytes object.
-        :param length: Data size; -1 for unknown size.
-        :param chunk_size: Chunk size to optimize uploads.
-        :return: :class:`ObjectWriteResult` object.
-
-        Example::
-            # Append data.
-            result = client.append_object(
-                "my-bucket", "my-object", io.BytesIO(b"world"), 5,
-            )
-            print(f"appended {result.object_name} object; etag: {result.etag}")
-
-            # Append data in chunks.
-            data = urlopen(
-                "https://www.kernel.org/pub/linux/kernel/v6.x/"
-                "linux-6.13.12.tar.xz",
-            )
-            result = client.append_object(
-                "my-bucket", "my-object", data, 148611164, 5*1024*1024,
-            )
-            print(f"appended {result.object_name} object; etag: {result.etag}")
-
-            # Append unknown sized data.
-            data = urlopen(
-                "https://www.kernel.org/pub/linux/kernel/v6.x/"
-                "linux-6.14.3.tar.xz",
-            )
-            result = client.append_object(
-                "my-bucket", "my-object", data, 149426584, 5*1024*1024,
-            )
-            print(f"appended {result.object_name} object; etag: {result.etag}")
-        """
-        if length == 0:
-            raise ValueError("length should not be zero")
-        if chunk_size is not None:
-            if chunk_size < MIN_PART_SIZE:
-                raise ValueError("chunk size must be minimum of 5 MiB")
-            if chunk_size > MAX_PART_SIZE:
-                raise ValueError("chunk size must be less than 5 GiB")
-        else:
-            chunk_size = length if length > MIN_PART_SIZE else MIN_PART_SIZE
-
-        chunk_count = -1
-        if length > 0:
-            chunk_count = int(length / chunk_size)
-            if (chunk_count * chunk_size) < length:
-                chunk_count += 1
-            chunk_count = chunk_count or 1
-
-        object_size = length
-        uploaded_size = 0
-        chunk_number = 0
-        one_byte = b""
-        stop = False
-
-        stat = self.stat_object(bucket_name, object_name)
-        write_offset = cast(int, stat.size)
-
-        while not stop:
-            chunk_number += 1
-            if chunk_count > 0:
-                if chunk_number == chunk_count:
-                    chunk_size = object_size - uploaded_size
-                    stop = True
-                chunk_data = read_part_data(
-                    data, chunk_size, progress=progress,
-                )
-                if len(chunk_data) != chunk_size:
-                    raise IOError(
-                        f"stream having not enough data;"
-                        f"expected: {chunk_size}, "
-                        f"got: {len(chunk_data)} bytes"
-                    )
-            else:
-                chunk_data = read_part_data(
-                    data, chunk_size + 1, one_byte, progress=progress,
-                )
-                # If chunk_data_size is less or equal to chunk_size,
-                # then we have reached last chunk.
-                if len(chunk_data) <= chunk_size:
-                    chunk_count = chunk_number
-                    stop = True
-                else:
-                    one_byte = chunk_data[-1:]
-                    chunk_data = chunk_data[:-1]
-
-            uploaded_size += len(chunk_data)
-
-            headers = extra_headers or {}
-            headers["x-amz-write-offset-bytes"] = str(write_offset)
-            upload_result = self._put_object(
-                bucket_name, object_name, chunk_data, headers=headers,
-            )
-            write_offset += len(chunk_data)
-        return ObjectWriteResult(
-            cast(str, upload_result.bucket_name),
-            cast(str, upload_result.object_name),
-            upload_result.version_id,
-            upload_result.etag,
-            upload_result.http_headers,
-            location=upload_result.location,
-        )
-
-    def list_objects(
-            self,
-            bucket_name: str,
-            prefix: Optional[str] = None,
-            recursive: bool = False,
-            start_after: Optional[str] = None,
-            include_user_meta: bool = False,
-            include_version: bool = False,
-            use_api_v1: bool = False,
-            use_url_encoding_type: bool = True,
-            fetch_owner: bool = False,
-            extra_headers: Optional[DictType] = None,
-            extra_query_params: Optional[DictType] = None,
-    ):
+    def list_objects(self, bucket_name, prefix=None, recursive=False,
+                     start_after=None, include_user_meta=False,
+                     include_version=False, use_api_v1=False,
+                     use_url_encoding_type=True, fetch_owner=False):
         """
         Lists object information of a bucket.
 
@@ -2160,8 +1806,6 @@ class Minio:
         :param use_api_v1: Flag to control to use ListObjectV1 S3 API or not.
         :param use_url_encoding_type: Flag to control whether URL encoding type
                                       to be used or not.
-        :param extra_headers: Extra HTTP headers for advanced usage.
-        :param extra_query_params: Extra query parameters for advanced usage.
         :return: Iterator of :class:`Object <Object>`.
 
         Example::
@@ -2206,19 +1850,10 @@ class Minio:
             include_version=include_version,
             encoding_type="url" if use_url_encoding_type else None,
             fetch_owner=fetch_owner,
-            extra_headers=extra_headers,
-            extra_query_params=extra_query_params,
         )
 
-    def stat_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            ssec: Optional[SseCustomerKey] = None,
-            version_id: Optional[str] = None,
-            extra_headers: Optional[DictType] = None,
-            extra_query_params: Optional[DictType] = None,
-    ) -> Object:
+    def stat_object(self, bucket_name, object_name, ssec=None, version_id=None,
+                    extra_query_params=None):
         """
         Get object information and metadata of an object.
 
@@ -2226,7 +1861,6 @@ class Minio:
         :param object_name: Object name in the bucket.
         :param ssec: Server-side encryption customer key.
         :param version_id: Version ID of the object.
-        :param extra_headers: Extra HTTP headers for advanced usage.
         :param extra_query_params: Extra query parameters for advanced usage.
         :return: :class:`Object <Object>`.
 
@@ -2248,13 +1882,10 @@ class Minio:
         """
 
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         check_ssec(ssec)
 
-        headers = cast(DictType, ssec.headers() if ssec else {})
-        if extra_headers:
-            headers.update(extra_headers)
-
+        headers = ssec.headers() if ssec else {}
         query_params = extra_query_params or {}
         query_params.update({"versionId": version_id} if version_id else {})
         response = self._execute(
@@ -2265,11 +1896,9 @@ class Minio:
             query_params=query_params,
         )
 
-        value = response.headers.get("last-modified")
-        if value is not None:
-            last_modified = time.from_http_header(value)
-        else:
-            last_modified = None
+        last_modified = response.headers.get("last-modified")
+        if last_modified:
+            last_modified = time.from_http_header(last_modified)
 
         return Object(
             bucket_name,
@@ -2282,12 +1911,7 @@ class Minio:
             version_id=response.headers.get("x-amz-version-id"),
         )
 
-    def remove_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            version_id: Optional[str] = None
-    ):
+    def remove_object(self, bucket_name, object_name, version_id=None):
         """
         Remove an object.
 
@@ -2306,7 +1930,7 @@ class Minio:
             )
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         self._execute(
             "DELETE",
             bucket_name,
@@ -2314,13 +1938,8 @@ class Minio:
             query_params={"versionId": version_id} if version_id else None,
         )
 
-    def _delete_objects(
-            self,
-            bucket_name: str,
-            delete_object_list: list[DeleteObject],
-            quiet: bool = False,
-            bypass_governance_mode: bool = False,
-    ) -> DeleteResult:
+    def _delete_objects(self, bucket_name, delete_object_list,
+                        quiet=False, bypass_governance_mode=False):
         """
         Delete multiple objects.
 
@@ -2332,9 +1951,7 @@ class Minio:
         :return: :class:`DeleteResult <DeleteResult>` object.
         """
         body = marshal(DeleteRequest(delete_object_list, quiet=quiet))
-        headers: DictType = {
-            "Content-MD5": cast(str, md5sum_hash(body)),
-        }
+        headers = {"Content-MD5": md5sum_hash(body)}
         if bypass_governance_mode:
             headers["x-amz-bypass-governance-retention"] = "true"
         response = self._execute(
@@ -2352,12 +1969,8 @@ class Minio:
             else unmarshal(DeleteResult, response.data.decode())
         )
 
-    def remove_objects(
-            self,
-            bucket_name: str,
-            delete_object_list: Iterable[DeleteObject],
-            bypass_governance_mode: bool = False,
-    ) -> Iterator[DeleteError]:
+    def remove_objects(self, bucket_name, delete_object_list,
+                       bypass_governance_mode=False):
         """
         Remove multiple objects.
 
@@ -2384,15 +1997,9 @@ class Minio:
                 print("error occurred when deleting object", error)
 
             # Remove a prefix recursively.
-            delete_object_list = list(
-                map(
-                    lambda x: DeleteObject(x.object_name),
-                    client.list_objects(
-                        "my-bucket",
-                        "my/prefix/",
-                        recursive=True,
-                    ),
-                )
+            delete_object_list = map(
+                lambda x: DeleteObject(x.object_name),
+                client.list_objects("my-bucket", "my/prefix/", recursive=True),
             )
             errors = client.remove_objects("my-bucket", delete_object_list)
             for error in errors:
@@ -2428,17 +2035,10 @@ class Minio:
                 if error.code != "NoSuchVersion":
                     yield error
 
-    def get_presigned_url(
-            self,
-            method: str,
-            bucket_name: str,
-            object_name: str,
-            expires: timedelta = timedelta(days=7),
-            response_headers: Optional[DictType] = None,
-            request_date: Optional[datetime] = None,
-            version_id: Optional[str] = None,
-            extra_query_params: Optional[DictType] = None,
-    ) -> str:
+    def get_presigned_url(self, method, bucket_name, object_name,
+                          expires=timedelta(days=7), response_headers=None,
+                          request_date=None, version_id=None,
+                          extra_query_params=None):
         """
         Get presigned URL of an object for HTTP method, expiry time and custom
         request parameters.
@@ -2469,7 +2069,7 @@ class Minio:
             print(url)
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         if expires.total_seconds() < 1 or expires.total_seconds() > 604800:
             raise ValueError("expires must be between 1 second to 7 days")
 
@@ -2481,8 +2081,8 @@ class Minio:
         if creds and creds.session_token:
             query_params["X-Amz-Security-Token"] = creds.session_token
         url = self._base_url.build(
-            method=method,
-            region=region,
+            method,
+            region,
             bucket_name=bucket_name,
             object_name=object_name,
             query_params=query_params,
@@ -2490,25 +2090,21 @@ class Minio:
 
         if creds:
             url = presign_v4(
-                method=method,
-                url=url,
-                region=region,
-                credentials=creds,
-                date=request_date or time.utcnow(),
-                expires=int(expires.total_seconds()),
+                method,
+                url,
+                region,
+                creds,
+                request_date or time.utcnow(),
+                int(expires.total_seconds()),
             )
         return urlunsplit(url)
 
-    def presigned_get_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            expires: timedelta = timedelta(days=7),
-            response_headers: Optional[DictType] = None,
-            request_date: Optional[datetime] = None,
-            version_id: Optional[str] = None,
-            extra_query_params: Optional[DictType] = None,
-    ) -> str:
+    def presigned_get_object(self, bucket_name, object_name,
+                             expires=timedelta(days=7),
+                             response_headers=None,
+                             request_date=None,
+                             version_id=None,
+                             extra_query_params=None):
         """
         Get presigned URL of an object to download its data with expiry time
         and custom request parameters.
@@ -2550,12 +2146,8 @@ class Minio:
             extra_query_params=extra_query_params,
         )
 
-    def presigned_put_object(
-            self,
-            bucket_name: str,
-            object_name: str,
-            expires: timedelta = timedelta(days=7),
-    ) -> str:
+    def presigned_put_object(self, bucket_name, object_name,
+                             expires=timedelta(days=7)):
         """
         Get presigned URL of an object to upload data with expiry time and
         custom request parameters.
@@ -2582,7 +2174,7 @@ class Minio:
             "PUT", bucket_name, object_name, expires,
         )
 
-    def presigned_post_policy(self, policy: PostPolicy) -> dict[str, str]:
+    def presigned_post_policy(self, policy):
         """
         Get form-data of PostPolicy of an object to upload its data using POST
         method.
@@ -2613,7 +2205,7 @@ class Minio:
             self._get_region(policy.bucket_name),
         )
 
-    def delete_bucket_replication(self, bucket_name: str):
+    def delete_bucket_replication(self, bucket_name):
         """
         Delete replication configuration of a bucket.
 
@@ -2625,10 +2217,7 @@ class Minio:
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
         self._execute("DELETE", bucket_name, query_params={"replication": ""})
 
-    def get_bucket_replication(
-            self,
-            bucket_name: str,
-    ) -> Optional[ReplicationConfig]:
+    def get_bucket_replication(self, bucket_name):
         """
         Get bucket replication configuration of a bucket.
 
@@ -2649,11 +2238,7 @@ class Minio:
                 raise
         return None
 
-    def set_bucket_replication(
-            self,
-            bucket_name: str,
-            config: ReplicationConfig,
-    ):
+    def set_bucket_replication(self, bucket_name, config):
         """
         Set bucket replication configuration to a bucket.
 
@@ -2693,11 +2278,11 @@ class Minio:
             "PUT",
             bucket_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
+            headers={"Content-MD5": md5sum_hash(body)},
             query_params={"replication": ""},
         )
 
-    def delete_bucket_lifecycle(self, bucket_name: str):
+    def delete_bucket_lifecycle(self, bucket_name):
         """
         Delete notification configuration of a bucket.
 
@@ -2709,10 +2294,7 @@ class Minio:
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
         self._execute("DELETE", bucket_name, query_params={"lifecycle": ""})
 
-    def get_bucket_lifecycle(
-            self,
-            bucket_name: str,
-    ) -> Optional[LifecycleConfig]:
+    def get_bucket_lifecycle(self, bucket_name):
         """
         Get bucket lifecycle configuration of a bucket.
 
@@ -2733,11 +2315,7 @@ class Minio:
                 raise
         return None
 
-    def set_bucket_lifecycle(
-            self,
-            bucket_name: str,
-            config: LifecycleConfig,
-    ):
+    def set_bucket_lifecycle(self, bucket_name, config):
         """
         Set bucket lifecycle configuration to a bucket.
 
@@ -2773,11 +2351,11 @@ class Minio:
             "PUT",
             bucket_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
+            headers={"Content-MD5": md5sum_hash(body)},
             query_params={"lifecycle": ""},
         )
 
-    def delete_bucket_tags(self, bucket_name: str):
+    def delete_bucket_tags(self, bucket_name):
         """
         Delete tags configuration of a bucket.
 
@@ -2789,7 +2367,7 @@ class Minio:
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
         self._execute("DELETE", bucket_name, query_params={"tagging": ""})
 
-    def get_bucket_tags(self, bucket_name: str) -> Optional[Tags]:
+    def get_bucket_tags(self, bucket_name):
         """
         Get tags configuration of a bucket.
 
@@ -2811,7 +2389,7 @@ class Minio:
                 raise
         return None
 
-    def set_bucket_tags(self, bucket_name: str, tags: Tags):
+    def set_bucket_tags(self, bucket_name, tags):
         """
         Set tags configuration to a bucket.
 
@@ -2832,16 +2410,11 @@ class Minio:
             "PUT",
             bucket_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
+            headers={"Content-MD5": md5sum_hash(body)},
             query_params={"tagging": ""},
         )
 
-    def delete_object_tags(
-            self,
-            bucket_name: str,
-            object_name: str,
-            version_id: Optional[str] = None,
-    ):
+    def delete_object_tags(self, bucket_name, object_name, version_id=None):
         """
         Delete tags configuration of an object.
 
@@ -2853,22 +2426,17 @@ class Minio:
             client.delete_object_tags("my-bucket", "my-object")
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         query_params = {"versionId": version_id} if version_id else {}
         query_params["tagging"] = ""
         self._execute(
             "DELETE",
             bucket_name,
             object_name=object_name,
-            query_params=cast(DictType, query_params),
+            query_params=query_params,
         )
 
-    def get_object_tags(
-            self,
-            bucket_name: str,
-            object_name: str,
-            version_id: Optional[str] = None,
-    ) -> Optional[Tags]:
+    def get_object_tags(self, bucket_name, object_name, version_id=None):
         """
         Get tags configuration of a object.
 
@@ -2881,7 +2449,7 @@ class Minio:
             tags = client.get_object_tags("my-bucket", "my-object")
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         query_params = {"versionId": version_id} if version_id else {}
         query_params["tagging"] = ""
         try:
@@ -2889,7 +2457,7 @@ class Minio:
                 "GET",
                 bucket_name,
                 object_name=object_name,
-                query_params=cast(DictType, query_params),
+                query_params=query_params,
             )
             tagging = unmarshal(Tagging, response.data.decode())
             return tagging.tags
@@ -2898,13 +2466,7 @@ class Minio:
                 raise
         return None
 
-    def set_object_tags(
-            self,
-            bucket_name: str,
-            object_name: str,
-            tags: Tags,
-            version_id: Optional[str] = None,
-    ):
+    def set_object_tags(self, bucket_name, object_name, tags, version_id=None):
         """
         Set tags configuration to an object.
 
@@ -2920,7 +2482,7 @@ class Minio:
             client.set_object_tags("my-bucket", "my-object", tags)
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         if not isinstance(tags, Tags):
             raise ValueError("tags must be Tags type")
         body = marshal(Tagging(tags))
@@ -2931,15 +2493,12 @@ class Minio:
             bucket_name,
             object_name=object_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
-            query_params=cast(DictType, query_params),
+            headers={"Content-MD5": md5sum_hash(body)},
+            query_params=query_params,
         )
 
     def enable_object_legal_hold(
-            self,
-            bucket_name: str,
-            object_name: str,
-            version_id: Optional[str] = None,
+            self, bucket_name, object_name, version_id=None,
     ):
         """
         Enable legal hold on an object.
@@ -2952,7 +2511,7 @@ class Minio:
             client.enable_object_legal_hold("my-bucket", "my-object")
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         body = marshal(LegalHold(True))
         query_params = {"versionId": version_id} if version_id else {}
         query_params["legal-hold"] = ""
@@ -2961,15 +2520,12 @@ class Minio:
             bucket_name,
             object_name=object_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
-            query_params=cast(DictType, query_params),
+            headers={"Content-MD5": md5sum_hash(body)},
+            query_params=query_params,
         )
 
     def disable_object_legal_hold(
-            self,
-            bucket_name: str,
-            object_name: str,
-            version_id: Optional[str] = None,
+            self, bucket_name, object_name, version_id=None,
     ):
         """
         Disable legal hold on an object.
@@ -2982,7 +2538,7 @@ class Minio:
             client.disable_object_legal_hold("my-bucket", "my-object")
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         body = marshal(LegalHold(False))
         query_params = {"versionId": version_id} if version_id else {}
         query_params["legal-hold"] = ""
@@ -2991,16 +2547,13 @@ class Minio:
             bucket_name,
             object_name=object_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
-            query_params=cast(DictType, query_params),
+            headers={"Content-MD5": md5sum_hash(body)},
+            query_params=query_params,
         )
 
     def is_object_legal_hold_enabled(
-            self,
-            bucket_name: str,
-            object_name: str,
-            version_id: Optional[str] = None,
-    ) -> bool:
+            self, bucket_name, object_name, version_id=None,
+    ):
         """
         Returns true if legal hold is enabled on an object.
 
@@ -3015,7 +2568,7 @@ class Minio:
                 print("legal hold is not enabled on my-object")
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         query_params = {"versionId": version_id} if version_id else {}
         query_params["legal-hold"] = ""
         try:
@@ -3023,7 +2576,7 @@ class Minio:
                 "GET",
                 bucket_name,
                 object_name=object_name,
-                query_params=cast(DictType, query_params),
+                query_params=query_params,
             )
             legal_hold = unmarshal(LegalHold, response.data.decode())
             return legal_hold.status
@@ -3032,7 +2585,7 @@ class Minio:
                 raise
         return False
 
-    def delete_object_lock_config(self, bucket_name: str):
+    def delete_object_lock_config(self, bucket_name):
         """
         Delete object-lock configuration of a bucket.
 
@@ -3045,7 +2598,7 @@ class Minio:
             bucket_name, ObjectLockConfig(None, None, None)
         )
 
-    def get_object_lock_config(self, bucket_name: str) -> ObjectLockConfig:
+    def get_object_lock_config(self, bucket_name):
         """
         Get object-lock configuration of a bucket.
 
@@ -3061,11 +2614,7 @@ class Minio:
         )
         return unmarshal(ObjectLockConfig, response.data.decode())
 
-    def set_object_lock_config(
-            self,
-            bucket_name: str,
-            config: ObjectLockConfig,
-    ):
+    def set_object_lock_config(self, bucket_name, config):
         """
         Set object-lock configuration to a bucket.
 
@@ -3084,16 +2633,13 @@ class Minio:
             "PUT",
             bucket_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
+            headers={"Content-MD5": md5sum_hash(body)},
             query_params={"object-lock": ""},
         )
 
     def get_object_retention(
-            self,
-            bucket_name: str,
-            object_name: str,
-            version_id: Optional[str] = None,
-    ) -> Optional[Retention]:
+            self, bucket_name, object_name, version_id=None,
+    ):
         """
         Get retention configuration of an object.
 
@@ -3106,7 +2652,7 @@ class Minio:
             config = client.get_object_retention("my-bucket", "my-object")
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         query_params = {"versionId": version_id} if version_id else {}
         query_params["retention"] = ""
         try:
@@ -3114,7 +2660,7 @@ class Minio:
                 "GET",
                 bucket_name,
                 object_name=object_name,
-                query_params=cast(DictType, query_params),
+                query_params=query_params,
             )
             return unmarshal(Retention, response.data.decode())
         except S3Error as exc:
@@ -3123,11 +2669,7 @@ class Minio:
         return None
 
     def set_object_retention(
-            self,
-            bucket_name: str,
-            object_name: str,
-            config: Retention,
-            version_id: Optional[str] = None,
+            self, bucket_name, object_name, config, version_id=None,
     ):
         """
         Set retention configuration on an object.
@@ -3144,7 +2686,7 @@ class Minio:
             client.set_object_retention("my-bucket", "my-object", config)
         """
         check_bucket_name(bucket_name, s3_check=self._base_url.is_aws_host)
-        check_object_name(object_name)
+        check_non_empty_string(object_name)
         if not isinstance(config, Retention):
             raise ValueError("config must be Retention type")
         body = marshal(config)
@@ -3155,22 +2697,14 @@ class Minio:
             bucket_name,
             object_name=object_name,
             body=body,
-            headers={"Content-MD5": cast(str, md5sum_hash(body))},
-            query_params=cast(DictType, query_params),
+            headers={"Content-MD5": md5sum_hash(body)},
+            query_params=query_params,
         )
 
-    def upload_snowball_objects(
-            self,
-            bucket_name: str,
-            object_list: Iterable[SnowballObject],
-            metadata: Optional[DictType] = None,
-            sse: Optional[Sse] = None,
-            tags: Optional[Tags] = None,
-            retention: Optional[Retention] = None,
-            legal_hold: bool = False,
-            staging_filename: Optional[str] = None,
-            compression: bool = False,
-    ) -> ObjectWriteResult:
+    def upload_snowball_objects(self, bucket_name, object_list, metadata=None,
+                                sse=None, tags=None, retention=None,
+                                legal_hold=False, staging_filename=None,
+                                compression=False):
         """
         Uploads multiple objects in a single put call. It is done by creating
         intermediate TAR file optionally compressed which is uploaded to S3
@@ -3217,72 +2751,49 @@ class Minio:
         metadata["X-Amz-Meta-Snowball-Auto-Extract"] = "true"
 
         name = staging_filename
+        mode = "w:gz" if compression else "w"
         fileobj = None if name else BytesIO()
-        with tarfile.open(
-                name=name, mode="w:gz" if compression else "w", fileobj=fileobj,
-        ) as tar:
+        with tarfile.open(name=name, mode=mode, fileobj=fileobj) as tar:
             for obj in object_list:
                 if obj.filename:
                     tar.add(obj.filename, obj.object_name)
                 else:
                     info = tarfile.TarInfo(obj.object_name)
-                    info.size = cast(int, obj.length)
-                    info.mtime = int(
-                        time.to_float(obj.mod_time or time.utcnow()),
-                    )
+                    info.size = obj.length
+                    info.mtime = time.to_float(obj.mod_time or time.utcnow())
                     tar.addfile(info, obj.data)
 
         if not name:
-            length = cast(BytesIO, fileobj).tell()
-            cast(BytesIO, fileobj).seek(0)
+            length = fileobj.tell()
+            fileobj.seek(0)
         else:
             length = os.stat(name).st_size
 
-        part_size = 0 if length < MIN_PART_SIZE else length
-
         if name:
-            return self.fput_object(
-                bucket_name,
-                object_name,
-                cast(str, staging_filename),
-                metadata=metadata,
-                sse=sse,
-                tags=tags,
-                retention=retention,
-                legal_hold=legal_hold,
-                part_size=part_size,
-            )
-        return self.put_object(
-            bucket_name,
-            object_name,
-            cast(BinaryIO, fileobj),
-            length,
-            metadata=cast(Union[DictType, None], metadata),
-            sse=sse,
-            tags=tags,
-            retention=retention,
-            legal_hold=legal_hold,
-            part_size=part_size,
-        )
+            return self.fput_object(bucket_name, object_name, staging_filename,
+                                    metadata=metadata, sse=sse,
+                                    tags=tags, retention=retention,
+                                    legal_hold=legal_hold, part_size=length)
+        return self.put_object(bucket_name, object_name, fileobj,
+                               length, metadata=metadata, sse=sse,
+                               tags=tags, retention=retention,
+                               legal_hold=legal_hold, part_size=length)
 
-    def _list_objects(
+    def _list_objects(  # pylint: disable=too-many-arguments,too-many-branches
             self,
-            bucket_name: str,
-            continuation_token: Optional[str] = None,  # listV2 only
-            delimiter: Optional[str] = None,  # all
-            encoding_type: Optional[str] = None,  # all
-            fetch_owner: Optional[bool] = None,  # listV2 only
-            include_user_meta: bool = False,  # MinIO specific listV2.
-            max_keys: Optional[int] = None,  # all
-            prefix: Optional[str] = None,  # all
-            start_after: Optional[str] = None,
-            # all: v1:marker, versioned:key_marker
-            version_id_marker: Optional[str] = None,  # versioned
-            use_api_v1: bool = False,
-            include_version: bool = False,
-            extra_headers: Optional[DictType] = None,
-            extra_query_params: Optional[DictType] = None,
-    ) -> Iterator[Object]:
+            bucket_name,
+            continuation_token=None,  # listV2 only
+            delimiter=None,  # all
+            encoding_type=None,  # all
+            fetch_owner=None,  # listV2 only
+            include_user_meta=None,  # MinIO specific listV2.
+            max_keys=None,  # all
+            prefix=None,  # all
+            start_after=None,  # all: v1:marker, versioned:key_marker
+            version_id_marker=None,  # versioned
+            use_api_v1=False,
+            include_version=False,
+    ):
         """
         List objects optionally including versions.
         Note: Its required to send empty values to delimiter/prefix and 1000 to
@@ -3298,7 +2809,7 @@ class Minio:
 
         is_truncated = True
         while is_truncated:
-            query = extra_query_params or {}
+            query = {}
             if include_version:
                 query["versions"] = ""
             elif not use_api_v1:
@@ -3326,12 +2837,7 @@ class Minio:
             if version_id_marker:
                 query["version-id-marker"] = version_id_marker
 
-            response = self._execute(
-                "GET",
-                bucket_name,
-                query_params=cast(DictType, query),
-                headers=extra_headers,
-            )
+            response = self._execute("GET", bucket_name, query_params=query)
 
             objects, is_truncated, start_after, version_id_marker = (
                 parse_list_objects(response)
@@ -3342,20 +2848,14 @@ class Minio:
                 if not use_api_v1:
                     continuation_token = start_after
 
-            yield from objects
+            for obj in objects:
+                yield obj
 
-    def _list_multipart_uploads(
-            self,
-            bucket_name: str,
-            delimiter: Optional[str] = None,
-            encoding_type: Optional[str] = None,
-            key_marker: Optional[str] = None,
-            max_uploads: Optional[int] = None,
-            prefix: Optional[str] = None,
-            upload_id_marker: Optional[str] = None,
-            extra_headers: Optional[DictType] = None,
-            extra_query_params: Optional[DictType] = None,
-    ) -> ListMultipartUploadsResult:
+    def _list_multipart_uploads(self, bucket_name, delimiter=None,
+                                encoding_type=None, key_marker=None,
+                                max_uploads=None, prefix=None,
+                                upload_id_marker=None, extra_headers=None,
+                                extra_query_params=None):
         """
         Execute ListMultipartUploads S3 API.
 
@@ -3394,21 +2894,14 @@ class Minio:
         response = self._execute(
             "GET",
             bucket_name,
-            query_params=cast(DictType, query_params),
-            headers=cast(Union[DictType, None], extra_headers),
+            query_params=query_params,
+            headers=extra_headers,
         )
         return ListMultipartUploadsResult(response)
 
-    def _list_parts(
-            self,
-            bucket_name: str,
-            object_name: str,
-            upload_id: str,
-            max_parts: Optional[int] = None,
-            part_number_marker: Optional[str] = None,
-            extra_headers: Optional[DictType] = None,
-            extra_query_params: Optional[DictType] = None,
-    ) -> ListPartsResult:
+    def _list_parts(self, bucket_name, object_name, upload_id,
+                    max_parts=None, part_number_marker=None,
+                    extra_headers=None, extra_query_params=None):
         """
         Execute ListParts S3 API.
 
@@ -3437,7 +2930,7 @@ class Minio:
             "GET",
             bucket_name,
             object_name=object_name,
-            query_params=cast(DictType, query_params),
-            headers=cast(Union[DictType, None], extra_headers),
+            query_params=query_params,
+            headers=extra_headers,
         )
         return ListPartsResult(response)

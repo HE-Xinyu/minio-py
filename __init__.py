@@ -15,9 +15,9 @@
 # limitations under the License.
 
 """
-minio - MinIO Python SDK for Amazon S3 Compatible Cloud Storage
+minio_api - MinIO Python SDK for Amazon S3 Compatible Cloud Storage
 
-    >>> from minio import Minio
+    >>> from minio_api import Minio
     >>> client = Minio(
     ...     "play.min.io",
     ...     access_key="Q3AM3UQ867SPQQA43P2F",
@@ -31,15 +31,13 @@ minio - MinIO Python SDK for Amazon S3 Compatible Cloud Storage
 :license: Apache 2.0, see LICENSE for more details.
 """
 
-__title__ = "minio-py"
+__title__ = "minio_api-py"
 __author__ = "MinIO, Inc."
-__version__ = "7.2.20"
+__version__ = "7.2.0"
 __license__ = "Apache 2.0"
 __copyright__ = "Copyright 2015, 2016, 2017, 2018, 2019, 2020 MinIO, Inc."
 
-# pylint: disable=unused-import,useless-import-alias
-from .api import Minio as Minio
-from .error import InvalidResponseError as InvalidResponseError
-from .error import S3Error as S3Error
-from .error import ServerError as ServerError
-from .minioadmin import MinioAdmin as MinioAdmin
+# pylint: disable=unused-import
+from .api import Minio
+from .error import InvalidResponseError, S3Error, ServerError
+from .minioadmin import MinioAdmin

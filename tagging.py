@@ -16,37 +16,36 @@
 
 """Tagging for bucket and object."""
 
-from __future__ import absolute_import, annotations
-
-from dataclasses import dataclass
-from typing import Optional, Type, TypeVar, cast
-from xml.etree import ElementTree as ET
+from __future__ import absolute_import
 
 from .commonconfig import Tags
 from .xml import Element, SubElement, find
 
-A = TypeVar("A", bound="Tagging")
 
-
-@dataclass(frozen=True)
 class Tagging:
     """Tagging for buckets and objects."""
 
-    tags: Optional[Tags]
+    def __init__(self, tags):
+        self._tags = tags
+
+    @property
+    def tags(self):
+        """Get tags."""
+        return self._tags
 
     @classmethod
-    def fromxml(cls: Type[A], element: ET.Element) -> A:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
-        element = cast(ET.Element, find(element, "TagSet", True))
+        element = find(element, "TagSet")
         tags = (
             None if find(element, "Tag") is None
             else Tags.fromxml(element)
         )
-        return cls(tags=tags)
+        return cls(tags)
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
         element = Element("Tagging")
-        if self.tags:
-            self.tags.toxml(SubElement(element, "TagSet"))
+        if self._tags:
+            self._tags.toxml(SubElement(element, "TagSet"))
         return element

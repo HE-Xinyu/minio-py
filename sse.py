@@ -15,7 +15,7 @@
 # limitations under the License.
 
 """
-minio.sse
+minio_api.sse
 ~~~~~~~~~~~~~~~~~~~
 
 This module contains core API parsers.
@@ -24,26 +24,24 @@ This module contains core API parsers.
 :license: Apache 2.0, see LICENSE for more details.
 
 """
-from __future__ import absolute_import, annotations
-
 import base64
 import json
-from abc import ABC, abstractmethod
-from typing import Any, cast
+from abc import ABCMeta, abstractmethod
 
 
-class Sse(ABC):
+class Sse:
     """Server-side encryption base class."""
+    __metaclass__ = ABCMeta
 
     @abstractmethod
-    def headers(self) -> dict[str, str]:
+    def headers(self):
         """Return headers."""
 
-    def tls_required(self) -> bool:  # pylint: disable=no-self-use
+    def tls_required(self):  # pylint: disable=no-self-use
         """Return TLS required to use this server-side encryption."""
         return True
 
-    def copy_headers(self) -> dict[str, str]:  # pylint: disable=no-self-use
+    def copy_headers(self):  # pylint: disable=no-self-use
         """Return copy headers."""
         return {}
 
@@ -51,22 +49,21 @@ class Sse(ABC):
 class SseCustomerKey(Sse):
     """ Server-side encryption - customer key type."""
 
-    def __init__(self, key: bytes):
+    def __init__(self, key):
         if len(key) != 32:
             raise ValueError(
-                "SSE-C keys must be exactly 256 bits (32 bytes) long. "
-                "Pass raw bytes, not the base64 encoded value.",
+                "SSE-C keys need to be 256 bit base64 encoded",
             )
         b64key = base64.b64encode(key).decode()
         from .helpers import \
             md5sum_hash  # pylint: disable=import-outside-toplevel
-        md5key = cast(str, md5sum_hash(key))
-        self._headers: dict[str, str] = {
+        md5key = md5sum_hash(key)
+        self._headers = {
             "X-Amz-Server-Side-Encryption-Customer-Algorithm": "AES256",
             "X-Amz-Server-Side-Encryption-Customer-Key": b64key,
             "X-Amz-Server-Side-Encryption-Customer-Key-MD5": md5key,
         }
-        self._copy_headers: dict[str, str] = {
+        self._copy_headers = {
             "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Algorithm":
             "AES256",
             "X-Amz-Copy-Source-Server-Side-Encryption-Customer-Key": b64key,
@@ -74,17 +71,17 @@ class SseCustomerKey(Sse):
             md5key,
         }
 
-    def headers(self) -> dict[str, str]:
+    def headers(self):
         return self._headers.copy()
 
-    def copy_headers(self) -> dict[str, str]:
+    def copy_headers(self):
         return self._copy_headers.copy()
 
 
 class SseKMS(Sse):
     """Server-side encryption - KMS type."""
 
-    def __init__(self, key: str, context: dict[str, Any]):
+    def __init__(self, key, context):
         self._headers = {
             "X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id": key,
             "X-Amz-Server-Side-Encryption": "aws:kms"
@@ -95,17 +92,17 @@ class SseKMS(Sse):
                 base64.b64encode(data).decode()
             )
 
-    def headers(self) -> dict[str, str]:
+    def headers(self):
         return self._headers.copy()
 
 
 class SseS3(Sse):
     """Server-side encryption - S3 type."""
 
-    def headers(self) -> dict[str, str]:
+    def headers(self):
         return {
             "X-Amz-Server-Side-Encryption": "AES256"
         }
 
-    def tls_required(self) -> bool:
+    def tls_required(self):
         return False

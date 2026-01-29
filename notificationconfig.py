@@ -19,241 +19,274 @@ Request/response of PutBucketNotificationConfiguration and
 GetBucketNotiicationConfiguration APIs.
 """
 
-from __future__ import absolute_import, annotations
+from __future__ import absolute_import
 
-from abc import ABC
-from dataclasses import dataclass, field
-from typing import Optional, Type, TypeVar, cast
-from xml.etree import ElementTree as ET
+from abc import ABCMeta
 
 from .xml import Element, SubElement, find, findall, findtext
 
-A = TypeVar("A", bound="FilterRule")
 
-
-@dataclass(frozen=True)
-class FilterRule(ABC):
+class FilterRule:
     """Filter rule."""
 
-    name: str
-    value: str
+    __metaclass__ = ABCMeta
+
+    def __init__(self, name, value):
+        self._name = name
+        self._value = value
+
+    @property
+    def name(self):
+        """Get name."""
+        return self._name
+
+    @property
+    def value(self):
+        """Get value."""
+        return self._value
 
     @classmethod
-    def fromxml(cls: Type[A], element: ET.Element) -> A:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
-        name = cast(str, findtext(element, "Name", True))
-        value = cast(str, findtext(element, "Value", True))
+        name = findtext(element, "Name")
+        value = findtext(element, "Value")
         return cls(name, value)
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
         element = SubElement(element, "FilterRule")
-        SubElement(element, "Name", self.name)
-        SubElement(element, "Value", self.value)
+        SubElement(element, "Name", self._name)
+        SubElement(element, "Value", self._value)
         return element
 
 
-@dataclass(frozen=True)
 class PrefixFilterRule(FilterRule):
     """Prefix filter rule."""
 
-    def __init__(self, value: str):
-        super().__init__(name="prefix", value=value)
+    def __init__(self, value):
+        super().__init__("prefix", value)
 
 
-@dataclass(frozen=True)
 class SuffixFilterRule(FilterRule):
     """Suffix filter rule."""
 
-    def __init__(self, value: str):
-        super().__init__(name="suffix", value=value)
+    def __init__(self, value):
+        super().__init__("suffix", value)
 
 
-@dataclass(frozen=True)
-class CommonConfig(ABC):
+class CommonConfig:
     """Common for cloud-function/queue/topic configuration."""
 
-    events: list[str]
-    config_id: Optional[str] = None
-    prefix_filter_rule: Optional[PrefixFilterRule] = None
-    suffix_filter_rule: Optional[SuffixFilterRule] = None
+    __metaclass__ = ABCMeta
 
-    def __post_init__(self):
-        if not self.events:
+    def __init__(self, events, config_id, prefix_filter_rule,
+                 suffix_filter_rule):
+        if not events:
             raise ValueError("events must be provided")
+        self._events = events
+        self._config_id = config_id
+        self._prefix_filter_rule = prefix_filter_rule
+        self._suffix_filter_rule = suffix_filter_rule
+
+    @property
+    def events(self):
+        """Get events."""
+        return self._events
+
+    @property
+    def config_id(self):
+        """Get configuration ID."""
+        return self._config_id
+
+    @property
+    def prefix_filter_rule(self):
+        """Get prefix filter rule."""
+        return self._prefix_filter_rule
+
+    @property
+    def suffix_filter_rule(self):
+        """Get suffix filter rule."""
+        return self._suffix_filter_rule
 
     @staticmethod
-    def parsexml(
-            element: ET.Element,
-    ) -> tuple[
-        list[str],
-        Optional[str],
-        Optional[PrefixFilterRule],
-        Optional[SuffixFilterRule],
-    ]:
+    def parsexml(element):
         """Parse XML."""
         elements = findall(element, "Event")
-        events = []
-        for tag in elements:
-            if tag.text is None:
-                raise ValueError("missing value in XML tag 'Event'")
-            events.append(tag.text)
+        events = [tag.text for tag in elements]
         config_id = findtext(element, "Id")
-        elem = find(element, "Filter")
-        if elem is None:
-            return events, config_id, None, None
         prefix_filter_rule = None
         suffix_filter_rule = None
-        elem = cast(ET.Element, find(elem, "S3Key", True))
-        elements = findall(elem, "FilterRule")
-        for tag in elements:
-            filter_rule = FilterRule.fromxml(tag)
-            if filter_rule.name == "prefix":
-                prefix_filter_rule = PrefixFilterRule(filter_rule.value)
-            else:
-                suffix_filter_rule = SuffixFilterRule(filter_rule.value)
+        element = find(element, "Filter")
+        if element is not None:
+            element = find(element, "S3Key")
+            elements = findall(element, "FilterRule")
+            for tag in elements:
+                filter_rule = FilterRule.fromxml(tag)
+                if filter_rule.name == "prefix":
+                    prefix_filter_rule = PrefixFilterRule(filter_rule.value)
+                else:
+                    suffix_filter_rule = SuffixFilterRule(filter_rule.value)
         return events, config_id, prefix_filter_rule, suffix_filter_rule
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
-        for event in self.events:
+        for event in self._events:
             SubElement(element, "Event", event)
-        if self.config_id is not None:
-            SubElement(element, "Id", self.config_id)
-        if self.prefix_filter_rule or self.suffix_filter_rule:
+        if self._config_id is not None:
+            SubElement(element, "Id", self._config_id)
+        if self._prefix_filter_rule or self._suffix_filter_rule:
             rule = SubElement(element, "Filter")
             rule = SubElement(rule, "S3Key")
-        if self.prefix_filter_rule:
-            self.prefix_filter_rule.toxml(rule)
-        if self.suffix_filter_rule:
-            self.suffix_filter_rule.toxml(rule)
+        if self._prefix_filter_rule:
+            self._prefix_filter_rule.toxml(rule)
+        if self._suffix_filter_rule:
+            self._suffix_filter_rule.toxml(rule)
         return element
 
 
-B = TypeVar("B", bound="CloudFuncConfig")
-
-
-@dataclass(frozen=True)
 class CloudFuncConfig(CommonConfig):
     """Cloud function configuration."""
-    cloud_func: Optional[str] = None
 
-    def __post_init__(self):
-        if not self.cloud_func:
+    def __init__(self, cloud_func, events, config_id=None,
+                 prefix_filter_rule=None, suffix_filter_rule=None):
+        if not cloud_func:
             raise ValueError("cloud function must be provided")
+        self._cloud_func = cloud_func
+        super().__init__(
+            events, config_id, prefix_filter_rule, suffix_filter_rule,
+        )
+
+    @property
+    def cloud_func(self):
+        """Get cloud function ARN."""
+        return self._cloud_func
 
     @classmethod
-    def fromxml(cls: Type[B], element: ET.Element) -> B:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
-        cloud_func = cast(str, findtext(element, "CloudFunction", True))
+        cloud_func = findtext(element, "CloudFunction", True)
         (events, config_id, prefix_filter_rule,
          suffix_filter_rule) = cls.parsexml(element)
         return cls(
-            cloud_func=cloud_func,
-            events=events,
-            config_id=config_id,
-            prefix_filter_rule=prefix_filter_rule,
-            suffix_filter_rule=suffix_filter_rule,
+            cloud_func,
+            events,
+            config_id,
+            prefix_filter_rule,
+            suffix_filter_rule
         )
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
         element = SubElement(element, "CloudFunctionConfiguration")
-        SubElement(element, "CloudFunction", self.cloud_func)
+        SubElement(element, "CloudFunction", self._cloud_func)
         super().toxml(element)
         return element
 
 
-C = TypeVar("C", bound="QueueConfig")
-
-
-@dataclass(frozen=True)
 class QueueConfig(CommonConfig):
     """Queue configuration."""
-    queue: Optional[str] = None
 
-    def __post_init__(self):
-        if not self.queue:
+    def __init__(self, queue, events, config_id=None,
+                 prefix_filter_rule=None, suffix_filter_rule=None):
+        if not queue:
             raise ValueError("queue must be provided")
+        self._queue = queue
+        super().__init__(
+            events, config_id, prefix_filter_rule, suffix_filter_rule,
+        )
+
+    @property
+    def queue(self):
+        """Get queue ARN."""
+        return self._queue
 
     @classmethod
-    def fromxml(cls: Type[C], element: ET.Element) -> C:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
-        queue = cast(str, findtext(element, "Queue", True))
+        queue = findtext(element, "Queue", True)
         (events, config_id, prefix_filter_rule,
          suffix_filter_rule) = cls.parsexml(element)
         return cls(
-            queue=queue,
-            events=events,
-            config_id=config_id,
-            prefix_filter_rule=prefix_filter_rule,
-            suffix_filter_rule=suffix_filter_rule,
+            queue,
+            events,
+            config_id,
+            prefix_filter_rule,
+            suffix_filter_rule
         )
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
         element = SubElement(element, "QueueConfiguration")
-        SubElement(element, "Queue", self.queue)
+        SubElement(element, "Queue", self._queue)
         super().toxml(element)
         return element
 
 
-D = TypeVar("D", bound="TopicConfig")
-
-
-@dataclass(frozen=True)
 class TopicConfig(CommonConfig):
     """Get topic configuration."""
-    topic: Optional[str] = None
 
-    def __post_init__(self):
-        if not self.topic:
+    def __init__(self, topic, events, config_id=None,
+                 prefix_filter_rule=None, suffix_filter_rule=None):
+        if not topic:
             raise ValueError("topic must be provided")
+        self._topic = topic
+        super().__init__(
+            events, config_id, prefix_filter_rule, suffix_filter_rule,
+        )
+
+    @property
+    def topic(self):
+        """Get topic ARN."""
+        return self._topic
 
     @classmethod
-    def fromxml(cls: Type[D], element: ET.Element) -> D:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
-        topic = cast(str, findtext(element, "Topic", True))
+        topic = findtext(element, "Topic", True)
         (events, config_id, prefix_filter_rule,
          suffix_filter_rule) = cls.parsexml(element)
         return cls(
-            topic=topic,
-            events=events,
-            config_id=config_id,
-            prefix_filter_rule=prefix_filter_rule,
-            suffix_filter_rule=suffix_filter_rule,
+            topic,
+            events,
+            config_id,
+            prefix_filter_rule,
+            suffix_filter_rule
         )
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
-        if element is None:
-            raise ValueError("element must be provided")
         element = SubElement(element, "TopicConfiguration")
-        SubElement(element, "Topic", self.topic)
+        SubElement(element, "Topic", self._topic)
         super().toxml(element)
         return element
 
 
-E = TypeVar("E", bound="NotificationConfig")
-
-
-@dataclass(frozen=True)
 class NotificationConfig:
     """Notification configuration."""
-    cloud_func_config_list: list[CloudFuncConfig] = field(default_factory=list)
-    queue_config_list: list[QueueConfig] = field(default_factory=list)
-    topic_config_list: list[TopicConfig] = field(default_factory=list)
+
+    def __init__(self, cloud_func_config_list=None, queue_config_list=None,
+                 topic_config_list=None):
+        self._cloud_func_config_list = cloud_func_config_list or []
+        self._queue_config_list = queue_config_list or []
+        self._topic_config_list = topic_config_list or []
+
+    @property
+    def cloud_func_config_list(self):
+        """Get cloud function configuration list."""
+        return self._cloud_func_config_list
+
+    @property
+    def queue_config_list(self):
+        """Get queue configuration list."""
+        return self._queue_config_list
+
+    @property
+    def topic_config_list(self):
+        """Get topic configuration list."""
+        return self._topic_config_list
 
     @classmethod
-    def fromxml(cls: Type[E], element: ET.Element) -> E:
+    def fromxml(cls, element):
         """Create new object with values from XML element."""
         elements = findall(element, "CloudFunctionConfiguration")
         cloud_func_config_list = []
@@ -271,13 +304,13 @@ class NotificationConfig:
             cloud_func_config_list, queue_config_list, topic_config_list,
         )
 
-    def toxml(self, element: Optional[ET.Element]) -> ET.Element:
+    def toxml(self, element):
         """Convert to XML."""
         element = Element("NotificationConfiguration")
-        for cloud_func_config in self.cloud_func_config_list:
-            cloud_func_config.toxml(element)
-        for queue_config in self.queue_config_list:
-            queue_config.toxml(element)
-        for config in self.topic_config_list:
+        for config in self._cloud_func_config_list:
+            config.toxml(element)
+        for config in self._queue_config_list:
+            config.toxml(element)
+        for config in self._topic_config_list:
             config.toxml(element)
         return element
